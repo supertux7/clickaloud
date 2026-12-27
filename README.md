@@ -1,4 +1,4 @@
-# SayClick
+# SayClick (Beta)
 
 **Tell your Windows PC what to do.** You say it or type it, and an AI on your own PC clicks, types and browses for you.
 
@@ -21,7 +21,7 @@ Things you can say:
 
 ## Be careful with it
 
-SayClick is an early version, and **the AI can be wrong**. It really clicks and types on your PC, signed in as you.
+SayClick is in beta, and **the AI can be wrong**. It really clicks and types on your PC, signed in as you.
 
 - Watch it while it works, and check anything important.
 - A bad web page can try to trick an AI. Stop it if it does something you did not ask for.
@@ -83,4 +83,6 @@ Open an [issue](../../issues) and say what you asked for and what it did. `log.t
 - Window: Qt for Python (LGPL). Browser control: Playwright (Apache 2.0)
 - Font: Figtree (SIL Open Font License)
 
-SayClick itself is under the [GPL 3.0](LICENSE). Made with the help of Claude.
+SayClick itself is under the [GPL 3.0](LICENSE).
+
+**Made by [supertux7](https://github.com/supertux7) together with Claude Opus 5.6**, an AI model by [Anthropic](https://www.anthropic.com), which wrote most of the code. SayClick is not an Anthropic product.
