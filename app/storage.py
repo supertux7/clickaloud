@@ -3,8 +3,8 @@ import json, os, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-NAME = "SayClick models"
-BEFORE = "VoiceBrowser models"                 # the name before version 0.9.1
+NAME = "Clickaloud models"
+BEFORE = ("SayClick models", "VoiceBrowser models")     # earlier names
 
 
 class Problem(Exception):
@@ -24,7 +24,7 @@ def inside(picked):
     p = Path(os.path.abspath(picked))
     if same(p, HERE):
         return HERE / "models"
-    return p if p.name in (NAME, BEFORE) or same(p, HERE / "models") or (p / "brain").is_dir() and (p / "silero_vad.onnx").exists() else p / NAME
+    return p if p.name in (NAME, *BEFORE) or same(p, HERE / "models") or (p / "brain").is_dir() and (p / "silero_vad.onnx").exists() else p / NAME
 
 
 def free(path):

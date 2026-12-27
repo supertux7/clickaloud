@@ -19,7 +19,7 @@ import storage
 from parts import (BG, DIM, INK, LINE, RAISED, RED, STYLE, TEXT, YELLOW, Bar, Choice, IconButton, KeyBox, Logo, Switch, Words,
                    app_icon, button, clear, column, font, load_fonts, row, tray_icon)
 
-CALL = "SayClick-" + getpass.getuser()          # a second start uses this to wake up the first one
+CALL = "Clickaloud-" + getpass.getuser()          # a second start uses this to wake up the first one
 IDEAS = ["Open YouTube and find lofi music", "Take a screenshot", "How full is my drive?", "Open Notepad and write a short poem"]
 TABS = ["General", "Browser", "Voice", "Rules", "Keys", "AI"]
 
@@ -301,7 +301,7 @@ class Window(QWidget):
         self.picked, self.start_get, self.getting = threading.Event(), threading.Event(), None
         self.engine = cfg["engine"] = engine.Engine(cfg)
         self.setObjectName("root")
-        self.setWindowTitle("SayClick")
+        self.setWindowTitle("Clickaloud")
         self.setMinimumSize(390, 520)
         self.moving, self.move_text, self.taken, self.look = False, None, set(), None
         self.build()
@@ -320,7 +320,7 @@ class Window(QWidget):
         self.logo = Logo(30)
         names = column(gap=0)
         title = row(gap=6)
-        title.addWidget(Words("SayClick", 15, "Semi"))
+        title.addWidget(Words("Clickaloud", 15, "Semi"))
         title.addWidget(Words("beta", 11, color=DIM), 0, Qt.AlignBottom)
         title.addStretch()
         names.addLayout(title)
@@ -414,7 +414,7 @@ class Window(QWidget):
         self.hide()
         if not self.cfg.get("told_tray"):
             self.save(told_tray=True)
-            self.tray.showMessage("SayClick is still running", "Click its icon next to the clock to open it. "
+            self.tray.showMessage("Clickaloud is still running", "Click its icon next to the clock to open it. "
                                   "Windows may keep it behind the small arrow there.", tray_icon(), 6000)
 
     def pin(self):
@@ -471,13 +471,13 @@ class Window(QWidget):
             self.end_work()
             self.middle.setCurrentWidget(self.chat)
             self.chat.theirs(text)
-            self.tell("SayClick", text)
+            self.tell("Clickaloud", text)
         elif kind == "error":
             log(str(text))
             self.end_work()
             self.middle.setCurrentWidget(self.chat)
             self.chat.theirs(str(text), "#FF9CA1")
-            self.tell("SayClick has a problem", str(text))
+            self.tell("Clickaloud has a problem", str(text))
         elif kind == "aside":                   # said between tasks
             self.middle.setCurrentWidget(self.chat)
             self.chat.theirs(text, DIM)
@@ -498,7 +498,7 @@ class Window(QWidget):
             self.speed.setText(text)
         elif kind in ("question", "confirm", "confirm all"):
             self.ask(kind, text)
-            self.tell("SayClick has a question", text)
+            self.tell("Clickaloud has a question", text)
         elif kind == "taught":
             self.taught(*text)
         elif kind == "dropped":
@@ -641,7 +641,7 @@ class Window(QWidget):
         if look != self.look:
             self.look = look
             self.tray.setIcon(tray_icon(look))
-        self.tray.setToolTip(f"SayClick: {text}"[:120])
+        self.tray.setToolTip(f"Clickaloud: {text}"[:120])
         self.menu_mute.setText("Turn microphone on" if self.muted else "Mute microphone")
         self.menu_mute.setEnabled(bool(self.stream))
         self.menu_stop.setEnabled(self.busy)
@@ -1211,7 +1211,7 @@ class Window(QWidget):
         except (RuntimeError, AttributeError):
             pass                                # the settings were closed
         if not self.moving:
-            self.tell("SayClick", text.lstrip("!"))
+            self.tell("Clickaloud", text.lstrip("!"))
 
     def move(self, old, new):
         """Copies first and switches over after that, so the AI keeps working if something goes wrong."""
@@ -1412,9 +1412,9 @@ def start(make=Window):
     if "--delete-ai-files" in sys.argv:
         delete_ai_files()
         return
-    if os.name == "nt" and Path(sys.executable).name.lower().startswith("python"):       # SayClick.exe has its own icon
+    if os.name == "nt" and Path(sys.executable).name.lower().startswith("python"):       # Clickaloud.exe has its own icon
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SayClick")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Clickaloud")
     qt = QApplication(sys.argv[:1])
     load_fonts()
     qt.setFont(font(14))
@@ -1430,7 +1430,7 @@ def start(make=Window):
         if call.waitForConnected(1500):
             return
         from PySide6.QtWidgets import QMessageBox
-        QMessageBox.information(None, "SayClick", "SayClick is already open.")
+        QMessageBox.information(None, "Clickaloud", "Clickaloud is already open.")
         return
     room = qt.primaryScreen().availableGeometry()
     wide, bar = 460, 32                         # this window right, the browser left

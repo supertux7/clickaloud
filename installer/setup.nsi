@@ -2,16 +2,16 @@ Unicode true
 !include MUI2.nsh
 !include LogicLib.nsh
 !include x64.nsh
-!define NAME "SayClick"
-!define VERSION "0.9.1 beta"
-!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SayClick"
+!define NAME "Clickaloud"
+!define VERSION "0.9.2 beta"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clickaloud"
 Name "${NAME}"
 OutFile "${OUT}"
 RequestExecutionLevel user
-InstallDir "$LOCALAPPDATA\SayClick"
+InstallDir "$LOCALAPPDATA\Clickaloud"
 SetCompressor /SOLID lzma
 BrandingText "${NAME} ${VERSION}"
-VIProductVersion "0.9.1.0"
+VIProductVersion "0.9.2.0"
 VIAddVersionKey ProductName "${NAME}"
 VIAddVersionKey FileDescription "${NAME} Setup"
 VIAddVersionKey FileVersion "${VERSION}"
@@ -26,13 +26,13 @@ VIAddVersionKey LegalCopyright ""
 !define MUI_HEADERIMAGE_BITMAP "head.bmp"
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "SayClick Beta"
+!define MUI_WELCOMEPAGE_TITLE "Clickaloud Beta"
 !define MUI_WELCOMEPAGE_TEXT "An AI that uses your PC and your browser for you. Type to it or talk to it. It runs on this PC.$\r$\n$\r$\nIt needs:$\r$\n- Windows 10 or 11, 64-bit$\r$\n- about 32 GB of memory$\r$\n- a graphics card with 8 GB or more$\r$\n- 40 GB of free space, best on an SSD$\r$\n- Brave, Chrome or Chromium$\r$\n$\r$\nSetup gets about 300 MB now. The AI itself is downloaded when you open the app for the first time.$\r$\n$\r$\nUpdating? Your settings and the AI files are kept."
 !define MUI_COMPONENTSPAGE_NODESC
 !define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "Done"
-!define MUI_FINISHPAGE_TITLE "SayClick is installed"
+!define MUI_FINISHPAGE_TITLE "Clickaloud is installed"
 !define MUI_FINISHPAGE_TEXT "You find it in the start menu. To remove it, use Installed apps in the Windows settings."
-!define MUI_FINISHPAGE_RUN "$INSTDIR\SayClick.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\Clickaloud.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Open it now"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
@@ -59,33 +59,42 @@ Var Shell
   Pop $0
 !macroend
 
+!macro RemoveOld FILE TITLE
+  ; the exe, shortcuts and uninstall entry of an earlier name. Starting with Windows stays on if it was on.
+  Delete "$INSTDIR\${FILE}.exe"
+  Delete "$SMPROGRAMS\${TITLE}.lnk"
+  Delete "$DESKTOP\${TITLE}.lnk"
+  ${If} ${FileExists} "$SMSTARTUP\${TITLE}.lnk"
+    Delete "$SMSTARTUP\${TITLE}.lnk"
+    CreateShortCut "$SMSTARTUP\Clickaloud.lnk" "$INSTDIR\Clickaloud.exe" "--hidden" "$INSTDIR\Clickaloud.exe" 0
+  ${EndIf}
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${FILE}"
+!macroend
+
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "SayClick needs 64-bit Windows."
+    MessageBox MB_ICONSTOP "Clickaloud needs 64-bit Windows."
     Abort
   ${EndIf}
-  ; before 0.9.1 the app was called Voice Browser. That folder holds the AI files, so it stays in use.
+  ; earlier versions had other names. Their folder holds the AI files, so it stays in use.
+  ${If} ${FileExists} "$LOCALAPPDATA\SayClick\gui.py"
+    StrCpy $INSTDIR "$LOCALAPPDATA\SayClick"
+  ${EndIf}
   ${If} ${FileExists} "$LOCALAPPDATA\VoiceBrowser\gui.py"
     StrCpy $INSTDIR "$LOCALAPPDATA\VoiceBrowser"
   ${EndIf}
 FunctionEnd
 
-Section "SayClick" main
+Section "Clickaloud" main
   SectionIn RO
   !insertmacro FindShell
-  DetailPrint "Closing SayClick if it is open"
+  DetailPrint "Closing Clickaloud if it is open"
   !insertmacro CloseApp "$INSTDIR\engine\*"
   SetOutPath "$INSTDIR"
   File /r "stage\*.*"
   Delete "$INSTDIR\start.bat"
-  Delete "$INSTDIR\VoiceBrowser.exe"
-  Delete "$SMPROGRAMS\Voice Browser.lnk"
-  Delete "$DESKTOP\Voice Browser.lnk"
-  ${If} ${FileExists} "$SMSTARTUP\Voice Browser.lnk"
-    Delete "$SMSTARTUP\Voice Browser.lnk"
-    CreateShortCut "$SMSTARTUP\SayClick.lnk" "$INSTDIR\SayClick.exe" "--hidden" "$INSTDIR\SayClick.exe" 0
-  ${EndIf}
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VoiceBrowser"
+  !insertmacro RemoveOld "VoiceBrowser" "Voice Browser"
+  !insertmacro RemoveOld "SayClick" "SayClick"
   SetOutPath "$INSTDIR\tools"
   File "parts.ps1"
   SetOutPath "$INSTDIR"
@@ -95,14 +104,14 @@ Section "SayClick" main
   ${If} $0 != 0
     SetDetailsView show
     DetailPrint "Setup is not finished. The reason is above. Your settings and AI files are untouched."
-    MessageBox MB_ICONEXCLAMATION "SayClick could not be installed completely. The reason is in the list. Check the internet connection and run Setup again, it goes on from there."
+    MessageBox MB_ICONEXCLAMATION "Clickaloud could not be installed completely. The reason is in the list. Check the internet connection and run Setup again, it goes on from there."
     Abort
   ${EndIf}
-  CreateShortCut "$SMPROGRAMS\SayClick.lnk" "$INSTDIR\SayClick.exe" "" "$INSTDIR\SayClick.exe" 0
+  CreateShortCut "$SMPROGRAMS\Clickaloud.lnk" "$INSTDIR\Clickaloud.exe" "" "$INSTDIR\Clickaloud.exe" 0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "${NAME}"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\SayClick.exe"
+  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Clickaloud.exe"
   WriteRegStr HKCU "${KEY}" "Publisher" "${NAME}"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -111,16 +120,16 @@ Section "SayClick" main
 SectionEnd
 
 Section "Shortcut on the desktop" desktop
-  CreateShortCut "$DESKTOP\SayClick.lnk" "$INSTDIR\SayClick.exe" "" "$INSTDIR\SayClick.exe" 0
+  CreateShortCut "$DESKTOP\Clickaloud.lnk" "$INSTDIR\Clickaloud.exe" "" "$INSTDIR\Clickaloud.exe" 0
 SectionEnd
 
 Section /o "Start it with Windows" auto
-  CreateShortCut "$SMSTARTUP\SayClick.lnk" "$INSTDIR\SayClick.exe" "--hidden" "$INSTDIR\SayClick.exe" 0
+  CreateShortCut "$SMSTARTUP\Clickaloud.lnk" "$INSTDIR\Clickaloud.exe" "--hidden" "$INSTDIR\Clickaloud.exe" 0
 SectionEnd
 
 Section "Uninstall"
   ${IfNot} ${FileExists} "$INSTDIR\gui.py"
-    MessageBox MB_ICONSTOP "This does not look like the folder of SayClick, so nothing was removed."
+    MessageBox MB_ICONSTOP "This does not look like the folder of Clickaloud, so nothing was removed."
     Abort
   ${EndIf}
   !insertmacro FindShell
@@ -132,12 +141,12 @@ Section "Uninstall"
   ${Else}
     !insertmacro CloseApp "$INSTDIR\engine\*"
   ${EndIf}
-  Delete "$SMPROGRAMS\SayClick.lnk"
-  Delete "$DESKTOP\SayClick.lnk"
-  Delete "$SMSTARTUP\SayClick.lnk"
+  Delete "$SMPROGRAMS\Clickaloud.lnk"
+  Delete "$DESKTOP\Clickaloud.lnk"
+  Delete "$SMSTARTUP\Clickaloud.lnk"
   DeleteRegKey HKCU "${KEY}"
   ${If} $1 == "all"
-    ExecWait '"$INSTDIR\SayClick.exe" --delete-ai-files'       ; also when they are on another drive
+    ExecWait '"$INSTDIR\Clickaloud.exe" --delete-ai-files'       ; also when they are on another drive
   ${EndIf}
   RMDir /r "$INSTDIR\runtime"
   RMDir /r "$INSTDIR\tools"
@@ -149,7 +158,7 @@ Section "Uninstall"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\start.bat"
-  Delete "$INSTDIR\SayClick.exe"
+  Delete "$INSTDIR\Clickaloud.exe"
   Delete "$INSTDIR\Uninstall.exe"
   ${If} $1 == "all"
     RMDir /r "$INSTDIR\engine"

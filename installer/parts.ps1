@@ -24,7 +24,7 @@ function Install-Runtime {
     }
     if ($have) { return }
     'Installing a Microsoft part, Windows may ask for permission'
-    $setup = Join-Path $env:TEMP 'vc_redist-SayClick.exe'
+    $setup = Join-Path $env:TEMP 'vc_redist-Clickaloud.exe'
     Get-File 'https://aka.ms/vs/17/release/vc_redist.x64.exe' $setup
     $sign = Get-AuthenticodeSignature $setup
     if ($sign.Status -ne 'Valid' -or "$($sign.SignerCertificate.Subject)" -notmatch 'O=Microsoft Corporation') {

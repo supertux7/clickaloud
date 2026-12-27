@@ -9,7 +9,7 @@ import learned
 import limits
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.9.1 beta"
+VERSION = "0.9.2 beta"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
@@ -127,7 +127,7 @@ class App:
         closed = [x.strip() for x in cfg["closed"].splitlines() if x.strip()]
         cfg["closed_drives"] = [x for x in closed if re.fullmatch(r"[a-z]:?\\?", x, re.I)]
         limits.EXTRA = [x for x in closed if x not in cfg["closed_drives"] and len(x) > 2]
-        cfg["own"] = ["SayClick\\", "VoiceBrowser\\"]             # its own folder, also under the name it had before
+        cfg["own"] = ["Clickaloud\\", "SayClick\\", "VoiceBrowser\\"]          # its own folder, also under earlier names
         self.agent.learned = self.learned = learned.Learned(HERE / "learned.json", cfg["closed_drives"])
         self.agent.hurry = lambda: self.stop.is_set() and self.busy or not self.tasks.empty() or not self.running
         self.hands, self.last_used = None, ("web", 0.0)

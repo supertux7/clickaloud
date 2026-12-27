@@ -1,4 +1,4 @@
-/* SayClick.exe: starts the app with the Python that was installed next to it, inside this process,
+/* Clickaloud.exe: starts the app with the Python that was installed next to it, inside this process,
    so Windows shows one program with its own name and icon. */
 #include <windows.h>
 #include <shellapi.h>
@@ -7,7 +7,7 @@
 typedef int (*py_main)(int, wchar_t **);
 
 static int fail(const wchar_t *text) {
-    MessageBoxW(NULL, text, L"SayClick", MB_ICONWARNING | MB_OK);
+    MessageBoxW(NULL, text, L"Clickaloud", MB_ICONWARNING | MB_OK);
     return 1;
 }
 
@@ -26,9 +26,9 @@ int WINAPI wWinMain(HINSTANCE a, HINSTANCE b, PWSTR c, int d) {
     SetEnvironmentVariableW(L"PYTHONNOUSERSITE", L"1");
     SetDllDirectoryW(home);
     HMODULE py = LoadLibraryExW(dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!py) return fail(L"A part of SayClick is missing. Please run its Setup again, your settings and AI files are kept.");
+    if (!py) return fail(L"A part of Clickaloud is missing. Please run its Setup again, your settings and AI files are kept.");
     py_main start = (py_main)(void *)GetProcAddress(py, "Py_Main");
-    if (!start) return fail(L"SayClick is damaged. Please run its Setup again.");
+    if (!start) return fail(L"Clickaloud is damaged. Please run its Setup again.");
     int count = 0;
     wchar_t **given = CommandLineToArgvW(GetCommandLineW(), &count);
     wchar_t **args = (wchar_t **)LocalAlloc(LPTR, sizeof(wchar_t *) * (count + 2));

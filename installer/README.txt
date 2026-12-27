@@ -1,12 +1,12 @@
-SAYCLICK
+CLICKALOUD
 
 An AI that uses your browser and the rest of your PC for you. Type to it or talk to it.
 It runs Qwen4 35B on this PC. Websites still see normal visits.
 
 INSTALL
-1. Open SayClickSetup.exe. Windows warns because the file is not signed: More info, Run anyway.
+1. Open ClickaloudSetup.exe. Windows warns because the file is not signed: More info, Run anyway.
 2. Setup makes the start menu entry and, if you like, one on the desktop.
-3. Open SayClick. The first time it asks where to keep the AI and downloads it, about 33 GB. If the internet stops,
+3. Open Clickaloud. The first time it asks where to keep the AI and downloads it, about 33 GB. If the internet stops,
    it goes on from there.
 Updating: just run the new Setup. Your settings, the AI files and what it learned are kept.
 
@@ -40,7 +40,7 @@ It decides by itself if a task belongs in the browser or somewhere else, and it 
 It asks before it deletes, sends, buys, installs or runs a command that changes something.
 Off limits: passwords, wallets, bank sites, and every place you write down in Settings, "This PC". You can turn it off there.
 Ctrl+Alt+S stops it at once.
-The window of SayClick stays on top (you can turn that off in Settings). The AI does not see it and clicks right through
+The window of Clickaloud stays on top (you can turn that off in Settings). The AI does not see it and clicks right through
 it. While it works, the window is also missing in screenshots and screen sharing.
 
 YOLO MODE
@@ -75,10 +75,10 @@ For very long quizzes, and for rules between tasks, Settings has "Join the open 
 once, and the app shows you how. Untick it in the browser when you are done, because other programs could ask to connect too.
 
 IF SOMETHING BREAKS
-Look at log.txt and engine-log.txt in %LOCALAPPDATA%\SayClick.
+Look at log.txt and engine-log.txt in %LOCALAPPDATA%\Clickaloud.
 
 REMOVE
-Windows settings, Installed apps, SayClick, Uninstall. It asks if the AI files, settings and learned things should go too.
+Windows settings, Installed apps, Clickaloud, Uninstall. It asks if the AI files, settings and learned things should go too.
 
 CREDITS
 Qwen4 35B by Qwen (Apache 2.0), packed by Unsloth. llama.cpp (MIT). Speech by sherpa-onnx, Parakeet and Kokoro.
