@@ -86,4 +86,4 @@ Open an [issue](../../issues) and say what you asked for and what it did. `log.t
 
 Clickaloud itself is under the [GPL 3.0](LICENSE).
 
-**Made by [supertux7](https://github.com/supertux7) together with Claude Opus 5.6**, an AI model by [Anthropic](https://www.anthropic.com), which wrote most of the code. Clickaloud is not an Anthropic product.
+**Made by [supertux7](https://github.com/supertux7) together with Claude Opus 5.6**, an AI model by [Anthropic](https://www.anthropic.com), which wrote most of the code.
