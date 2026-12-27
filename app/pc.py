@@ -1,6 +1,6 @@
 """What the AI can see and do on this PC. Buttons are pressed through Windows itself (UI Automation),
 so your mouse stays where it is. Only programs that ignore that get a real click, and then your mouse is put back."""
-import base64, difflib, json, os, re, subprocess, sys, tempfile, threading, time
+import base64, difflib, glob, json, os, re, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -71,6 +71,7 @@ class PC:
         self.stopped = lambda: False
         self.uia = self.shell = None
         self.menu, self.menu_at, self.process = [], 0.0, None
+        self.browser = ""                       # the one the user wants for this task
         self.shells = {}                        # the terminals it opened: kind -> (process, window)
 
     def start(self):
@@ -803,13 +804,14 @@ class PC:
 
     def open(self, plan):
         kind, what, _ = plan
+        browser = self.browser or self.cfg.get("browser_exe")
         before = {x["hwnd"] for x in self.windows()}
         front = w.user32.GetForegroundWindow()
         old = w.text_of(front)
         if kind == "app":
             subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + what[1]], creationflags=NO_WINDOW)
-        elif kind == "url" and self.cfg.get("browser_exe"):     # the browser that was picked, not the one Windows would take
-            subprocess.Popen([self.cfg["browser_exe"], what], creationflags=NO_WINDOW)
+        elif kind == "url" and browser:     # the browser that was picked, not the one Windows would take
+            subprocess.Popen([browser, what], creationflags=NO_WINDOW)
         else:
             os.startfile(what)
         self.arrive(kind, what, before, front, old)
@@ -856,28 +858,39 @@ class PC:
         self.cursor.glide(s["left"] + s["width"] / 2, s["top"] + s["height"] - 24)
         self.cursor.click()
 
+        hosts = ("startmenuexperiencehost", "searchhost", "searchapp", "searchui", "shellexperiencehost")
+
         def is_menu():
-            return w.app_of(w.user32.GetForegroundWindow()) in ("startmenuexperiencehost", "searchhost", "searchapp", "searchui", "shellexperiencehost")
+            if w.app_of(w.user32.GetForegroundWindow()) in hosts:
+                return True
+            h = next((h for h in w.all_windows() if w.app_of(h) in hosts and w.text_of(h)), None)      # it is there, but not in front
+            return bool(h) and w.front(h)
         try:
             with w.borrow(None, stopped=self.stopped):      # keeps the menu in front until Enter is pressed
+                tray = w.user32.FindWindowW("Shell_TrayWnd", None)
+                w.user32.AllowSetForegroundWindow(-1)           # the menu may come to the front
+                w.user32.SetForegroundWindow(tray)
                 w.press("win")
                 t0, asked = time.time(), False
                 while not is_menu() and time.time() < t0 + 3:
                     time.sleep(0.05)
                     if time.time() > t0 + 1 and not asked:      # a program that runs as administrator swallows the key
                         asked = True
-                        w.user32.PostMessageW(w.user32.FindWindowW("Shell_TrayWnd", None), 0x112, 0xF130, 0)
+                        w.user32.PostMessageW(tray, 0x112, 0xF130, 0)
                 now = w.user32.GetForegroundWindow()
                 self.log(f"hands: start menu: {w.app_of(now)}, {w.class_of(now)}")
-                if not is_menu() and now == front:      # else the letters would land in the user's window
-                    raise Refused("the start menu did not open. Use open instead")
+                if not is_menu():               # else the letters would land in some other window
+                    raise LookupError
                 self.cursor.mode("type")
                 time.sleep(0.25)
                 w.write(app[0])
                 time.sleep(1.1)                 # the search needs a moment to find it
                 if w.user32.GetForegroundWindow() == front:
-                    raise Refused("the start menu closed again. Use open instead")
+                    raise LookupError
                 w.press("enter")
+        except LookupError:
+            self.log("hands: no start menu. Windows: " + ", ".join(f"{w.app_of(h)}/{w.class_of(h)[:30]}" for h in w.all_windows()[:8]))
+            return "the start menu did not come up, so it was opened directly: " + self.open(("app", app, ""))
         finally:
             self.cursor.mode("work")
         self.arrive("app", app, before, front, old)
@@ -885,6 +898,53 @@ class PC:
             return "started it, but no window showed up yet"
         self.settle(0.3, 5)
         return f"opened with the start menu, the window is \"{tidy(w.text_of(self.target), 60)}\""
+
+    def use_browser(self, name):
+        """Links open in this browser from now on."""
+        self.browser = w.browser_path(name) if name else ""
+        if name:
+            self.log(f"hands: browser for this task: {self.browser or name + ' was not found'}")
+
+    def page_opens(self, old):
+        """After Enter in the address bar: waits until the new page is there."""
+        end = time.time() + 2.5
+        while time.time() < end and not self.stopped() and tidy(w.text_of(self.target), 80) == old:
+            time.sleep(0.08)
+        self.settle(0.3, 3)
+
+    def plan_delete(self, text):
+        """(paths, question). Everything goes to the recycle bin."""
+        t = text.strip().strip("\"'")
+        t = re.sub(r"\$env:(\w+)", lambda m: os.environ.get(m[1], m[0]), t, flags=re.I)
+        t = re.sub(r"^(\$home|~)(?=[\\/]|$)", lambda m: str(Path.home()), os.path.expandvars(t), flags=re.I)
+        if limits.closed(t, self.cfg["closed_drives"]) or any(x.lower() in t.lower() + "\\" for x in self.cfg.get("own", ())):
+            raise Refused("that place is off limits")
+        if not re.match(r"[a-z]:[\\/]", t, re.I):
+            raise Refused("delete needs the full path. Use find to get it")
+        found = [t] if os.path.lexists(t) else sorted(glob.glob(t))[:501] if re.search(r"[*?]", Path(t).name) else []
+        if not found:
+            raise Refused(f"{t} does not exist. Use find to look for it")
+        home = Path.home().resolve()
+        keep = {home / x for x in ("Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music", "AppData", "OneDrive")}
+        for f in found:
+            p = Path(f).resolve()
+            if limits.closed(str(p), self.cfg["closed_drives"]):
+                raise Refused("that place is off limits")
+            if p == home or p in home.parents or p in keep or len(p.parts) < 3 and p.is_dir() or \
+                    re.match(r"[a-z]:\\(windows|program files[^\\]*|programdata)(\\|$)", str(p), re.I):
+                raise Refused("that is an important folder of Windows or of the user, it is never deleted")
+        if len(found) > 500:
+            raise Refused("that is more than 500 things at once, the user has to do that himself")
+        one = Path(found[0])
+        what = f"\"{one.name}\"" + (" and everything in it" if one.is_dir() else "") if len(found) == 1 else f"{len(found)} things in \"{one.parent.name}\""
+        return found, f"Should I delete {what}? It goes to the recycle bin."
+
+    def delete(self, paths):
+        w.recycle([os.path.abspath(p) for p in paths])
+        left = [p for p in paths if os.path.lexists(p)]
+        if left:
+            raise Refused(f"Windows did not delete {Path(left[0]).name}, it is probably in use")
+        return "moved to the recycle bin"
 
     def search(self, text):
         return self.open(("url", self.cfg["search"] + quote_plus(text), ""))
@@ -915,6 +975,11 @@ class PC:
         finally:
             self.cursor.mode("work")
         text = self.clean(r["text"])
+        if r.get("cut") and limits.harmless(cmd) and '"' not in cmd:      # too long for the window, so get all of it once more
+            try:
+                text = self.clean(self.shell_out("cmd /c " + cmd if kind == "cmd" else cmd, 15)) or text
+            except Refused:
+                pass
         self.failed = bool(re.search(r"FullyQualifiedErrorId|CategoryInfo|is not recognized as", text))
         return ("the command FAILED: " if self.failed else "typed it, the terminal shows: ") + (text or "nothing new") + ("" if r["done"] else "\n(it is still running)")
 

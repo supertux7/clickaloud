@@ -1,5 +1,5 @@
 """The plain Windows calls: screens, windows, pictures, mouse and keys. Only imported on Windows."""
-import ctypes, os, threading, time
+import ctypes, os, re, threading, time
 from ctypes import wintypes as t
 
 import numpy as np
@@ -477,6 +477,39 @@ def wheel(x, y, notches):
             send(mouse(0x0800, 120 if notches > 0 else -120))
             time.sleep(0.015)
         time.sleep(0.03)
+
+
+class FILEOP(ctypes.Structure):
+    _fields_ = [("hwnd", t.HWND), ("what", t.UINT), ("source", ctypes.c_void_p), ("target", ctypes.c_void_p), ("flags", t.WORD), ("aborted", t.BOOL),
+                ("names", ctypes.c_void_p), ("title", t.LPCWSTR)]
+
+
+def recycle(paths):
+    """Moves files and folders to the recycle bin. Windows asks by itself if something is too big for it."""
+    buf = ctypes.create_unicode_buffer("\0".join(paths) + "\0")
+    op = FILEOP(None, 3, ctypes.cast(buf, ctypes.c_void_p), None, 0x40 | 0x10 | 0x4 | 0x400 | 0x4000)
+    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.aborted
+
+
+def browser_path(name):
+    """The program file of an installed browser, by its name."""
+    import winreg
+    fits = re.compile(rf"\b{re.escape(name)}(?![a-z])", re.I)
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, r"SOFTWARE\Clients\StartMenuInternet") as all_:
+                for i in range(winreg.QueryInfoKey(all_)[0]):
+                    one = winreg.EnumKey(all_, i)
+                    try:
+                        cmd = winreg.QueryValue(all_, one + r"\shell\open\command").strip()
+                    except OSError:
+                        continue
+                    exe = cmd.split('"')[1] if cmd.startswith('"') else cmd
+                    if (fits.search(one) or fits.search(exe.rsplit("\\", 1)[-1])) and os.path.exists(exe):
+                        return exe
+        except OSError:
+            pass
+    return ""
 
 
 def last_input():

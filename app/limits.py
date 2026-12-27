@@ -56,10 +56,36 @@ def closed(text, drives=()):
 
 def yolo_refuses(question):
     """'' if YOLO mode may just do it, else the reason why not."""
+    if question.startswith("Should I delete"):          # only to the recycle bin, and never the important folders
+        return ""
     if question.startswith("Should I run this command?"):
         return "it could wipe a disk or a whole folder" if WIPE.search(question) else ""
     m = re.search(r"\"([^\"]*)\"", question)
     return "it spends money" if MONEY_BUTTON.search(m[1] if m else question) else ""
+
+
+# ---- deleting ----
+DELETES = re.compile(r"(?:^|[|;{(&]\s*|\n\s*)(?:remove-item|ri|rm|del|erase|rd|rmdir)\b", re.I)
+
+
+def one_delete(cmd):
+    """The place, if the command only deletes one file, folder or pattern. That then goes to the recycle bin instead."""
+    m = re.fullmatch(r"\s*(?:remove-item|ri|rm|del|erase|rd|rmdir)((?:\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"';|&{}()<>,]+))+)\s*;?\s*", cmd, re.I)
+    if not m:
+        return ""
+    places, skip = [], False
+    for x in re.findall(r"\"[^\"]*\"|'[^']*'|\S+", m[1]):
+        if skip:
+            skip = False
+        elif re.fullmatch(r"-(erroraction|ea)", x, re.I):
+            skip = True
+        elif re.fullmatch(r"-(path|literalpath|recurse|r|force|fo|confirm:\$false|rf|fr)|/[sqf]", x, re.I):
+            continue
+        elif x[0] == "-":
+            return ""
+        else:
+            places.append(x.strip("\"'"))
+    return places[0] if len(places) == 1 and (re.match(r"[a-z]:[\\/]|~|\$|%", places[0], re.I)) else ""
 
 
 # ---- PowerShell ----
@@ -67,7 +93,7 @@ SAFE = {"select-object", "select", "where-object", "where", "?", "sort-object", 
         "format-list", "fl", "format-wide", "out-string", "convertto-json", "convertto-csv", "convertfrom-json", "test-path", "test-connection", "test-netconnection",
         "resolve-path", "split-path", "join-path", "compare-object", "select-string", "sls", "foreach-object", "foreach", "%", "write-output", "echo", "whoami", "hostname",
         "systeminfo", "tasklist", "ver", "ping", "gci", "dir", "ls", "gc", "cat", "type", "gi", "gp", "gps", "ps", "gsv", "pwd", "get-startapps", "resolve-dnsname",
-        "if", "else", "gcim", "gwmi", "nvidia-smi"}
+        "if", "else", "gcim", "gwmi", "nvidia-smi", "tracert", "nslookup", "netstat", "getmac"}
 READS = {"get-content", "gc", "cat", "type", "select-string", "sls"}
 MATH = re.compile(r"\[(?:math|datetime|timespan)\]::\w+|\[(?:int|int64|long|double|string|datetime|version|pscustomobject|ordered)\]", re.I)
 

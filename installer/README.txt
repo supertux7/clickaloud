@@ -37,7 +37,7 @@ It can also open programs and files, click and type in any window, change settin
 "browser, open Discord", "open a terminal and type ipconfig", "find my newest screenshot" or "how full is my drive". It has its own yellow pointer. Most of the
 time your mouse stays where it is. If a program needs a real click, it waits until you pause and puts your mouse back.
 It decides by itself if a task belongs in the browser or somewhere else, and it can do both in one task.
-It asks before it deletes, sends, buys, installs or runs a command that changes something.
+It asks before it deletes, sends, buys, installs or runs a command that changes something. Files it deletes go to the recycle bin.
 Off limits: passwords, wallets, bank sites, and every place you write down in Settings, "This PC". You can turn it off there.
 Ctrl+Alt+S stops it at once.
 The window of Clickaloud stays on top (you can turn that off in Settings). The AI does not see it and clicks right through

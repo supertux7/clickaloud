@@ -26,7 +26,7 @@ Clickaloud is in beta, and **the AI can be wrong**. It really clicks and types o
 
 - Watch it while it works, and check anything important.
 - A bad web page can try to trick an AI. Stop it if it does something you did not ask for.
-- **YOLO mode** turns the questions off. Mistakes like deleted files or sent messages can't always be undone.
+- **YOLO mode** turns the questions off. Deleted files normally go to the recycle bin, but sent messages and commands can't always be undone.
 - It is built to stay away from passwords, wallets and bank sites, but no filter is perfect. You can lock more places in the settings.
 
 It comes without any warranty, see the [license](LICENSE).

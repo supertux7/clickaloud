@@ -6,7 +6,7 @@ import limits
 from talk import Talk, grammar, parse
 
 ACTS = {"open": "t", "start_menu": "t", "search": "t", "click": "n", "double_click": "n", "right_click": "n", "click_at": "t", "type": "nt", "type_enter": "nt", "key": "t",
-        "scroll_down": "n?", "scroll_up": "n?", "window": "w", "close": "w?", "screen": "s", "look": "", "screenshot": "", "find": "t", "run": "t", "terminal": "t", "volume": "t", "web": "t", "wait": "d?", "ask": "t", "done": "t"}
+        "scroll_down": "n?", "scroll_up": "n?", "window": "w", "close": "w?", "screen": "s", "look": "", "screenshot": "", "find": "t", "delete": "t", "run": "t", "terminal": "t", "volume": "t", "web": "t", "wait": "d?", "ask": "t", "done": "t"}
 CHECK = {"type": "object", "additionalProperties": False, "required": ["missing", "finished"],
          "properties": {"missing": {"type": "string"}, "finished": {"type": "boolean"}}}
 RULES = """You control a Windows PC for its user. You get the window as text, sometimes with a picture. Red numbers on the picture match
@@ -32,6 +32,7 @@ with Stop-Process unless they hang or the user says so, because unsaved work is 
 screen N: look at a whole screen, 1 is the main screen
 look: get a picture of the window, when the text is not enough
 find X: search files and folders by name
+delete X: move a file or folder to the recycle bin. X is the full path, exactly as you saw it. Never guess a file name, use find first.
 screenshot: save a picture of the screen as a file for the user
 run X: run a PowerShell command. Best for files, settings and system facts. You already are in PowerShell, so never
 write powershell -Command. Never use it to start a program, that is what open is for. The user does not see it.
@@ -52,7 +53,7 @@ open wikipedia.org
 open github.com
 open discord
 done Both sites and Discord are open.
-Stop as soon as the request is fulfilled. Do nothing extra. Use the shortest way: open or run often does in one step what clicking needs ten for. Write several actions at once when you
+Stop as soon as the request is fulfilled. Do nothing extra: do not save, close, send or tidy up anything the user did not ask for. Use the shortest way: open or run often does in one step what clicking needs ten for. Write several actions at once when you
 already see everything they need. Write a single one when you must see what happens first.
 
 Rules:
@@ -72,10 +73,14 @@ Rules:
 WEB = "web X: do a whole job on websites, X says what. Always use this for things inside a web page.\n"
 ABOUT = re.compile(r"\b(bookmarks?|icons?|see|look(ing)?|showing|picture|image|photo|colou?r|this|here)\b", re.I)      # worth a picture right away
 QUIET = {"ctrl+a", "ctrl+c", "ctrl+s", "ctrl+x", "ctrl+insert", "home", "end", "ctrl+home", "ctrl+end", "tab"}      # often change nothing you can see
-SIMPLE = {"terminal", "open", "close", "start_menu", "search", "click", "double_click", "key", "type", "type_enter", "window", "scroll_down", "scroll_up", "screenshot", "volume", "wait"}
+SIMPLE = {"delete", "terminal", "open", "close", "start_menu", "search", "click", "double_click", "key", "type", "type_enter", "window", "scroll_down", "scroll_up", "screenshot", "volume", "wait"}
 SCREEN = re.compile(r"\b(screens?|monitors?|desktop)\b", re.I)
 ONCE = {"open", "start_menu", "terminal", "run", "find", "search", "volume", "screenshot", "web"}        # once is enough, if it worked
 AGAIN = re.compile(r"\b(two|three|four|five|six|seven|eight|nine|ten|\d+|twice|times|again|every|each|both|another|more|keep|repeat|until)\b", re.I)
+BROWSER = r"librewolf|firefox|chromium|chrome|vivaldi|waterfox|brave|edge|opera|zen"
+IN_TASK = re.compile(rf"\b(librewolf|firefox|chromium|chrome|vivaldi|waterfox)\b|\b(?:in|with|on|using|use)\s+(?:the\s+)?(?:microsoft\s+)?({BROWSER})\b|"
+                     rf"\b({BROWSER})\s+browser\b", re.I)
+IN_RULE = re.compile(rf"\b(?:use|using|open|in|with|default)\b[^.\n]*?\b({BROWSER})\b", re.I)
 FRESH = re.compile(r"^\W*(please )?(open|launch|start|search|look up|google|find|run|play)\b", re.I)
 
 
@@ -367,6 +372,7 @@ class Hands:
             self.talk = Talk(rules, (f"Earlier tasks, already finished:\n{old}\n" if old else "") + (f"About the user:\n{about}\n" if about else "") + intro,
                              self.cfg.get("room", 9500))
         pc.target = None
+        pc.use_browser(self.which_browser(task))
         self.want_picture = bool(ABOUT.search(task) or SCREEN.search(task))
         if not FRESH.search(task) and not SCREEN.search(task):      # most likely it is about a window that is open
             pc.use_front(knows.BROWSER if knows.IN_BROWSER.search(task) else (), task)
@@ -387,6 +393,27 @@ class Hands:
                 self.learned.failed(self.ways)
                 self.bad += 1
                 return f"I got stuck and stopped. I was trying to {self.now[:1].lower() + self.now[1:]}. Try telling me another way to do it."
+
+    def which_browser(self, task):
+        """The browser that the user named in the task or in the rules, or ''."""
+        m = IN_TASK.search(task)
+        if m:
+            return next(x for x in m.groups() if x).lower()
+        for line in self.about().splitlines():
+            m = IN_RULE.search(line)
+            if m and re.search(r"\b(browser|web|sites?|websites?|links?|always|online)\b", line, re.I) and not re.search(r"\b(not|never|don.?t|except|unless)\b", line, re.I):
+                return m[1].lower()
+        return ""
+
+    def seen(self, name):
+        """Did this file name really show up somewhere, or did the AI make it up?"""
+        text = [self.job_text, self.about()]
+        for m in self.talk.msgs:
+            if m["role"] != "assistant":
+                c = m["content"]
+                text += [c] if isinstance(c, str) else [x.get("text", "") for x in c]
+        text, name = " ".join(text).lower(), name.lower().rstrip("\\/")
+        return name in text or name.rsplit(".", 1)[0] in text
 
     def note(self, text):
         self.check()
@@ -541,12 +568,25 @@ class Hands:
             return False, f"the user answered: {answer}" if answer else "the user did not answer, decide yourself or stop with done"
         if do == "find":
             return False, pc.find(text)
+        place = text if do == "delete" else limits.one_delete(pc.unwrap(text)) if do in ("run", "terminal") else ""
+        if place:
+            leaf = re.split(r"[\\/]", place.strip().strip("\"'").rstrip("\\/"))[-1]
+            if not self.seen(leaf.strip("*?. ") or leaf):
+                raise ValueError(f"\"{leaf[:80]}\" did not show up anywhere yet, so the name could be wrong. Use find first")
+            paths, q = pc.plan_delete(place)
+            if not self.allowed(q):
+                return False, "the user said no. Do not try this again another way"
+            return True, pc.delete(paths)
+        if do in ("run", "terminal") and limits.DELETES.search(text):
+            for leaf in re.findall(r"[\\/]([^\\/\"'*?|;<>$\n]+\.\w{1,8})(?=[\"'\s;|)]|$)", text):
+                if not self.seen(leaf):
+                    raise ValueError(f"\"{leaf[:80]}\" did not show up anywhere yet, so the name could be wrong. Use find first")
         if do == "start_menu" and re.search(r"start ?menu|windows key", self.job_text, re.I) is None and limits.TERMINAL.match(text):
             do = "open"
         wants = limits.SHOWN.search(self.job_text)     # the user wants to see it happen in a terminal
         if do == "run" and wants and not pc.just_open(text):
             do = "terminal"
-        m = re.match(r"\s*(cmd|powershell|pwsh)(?:\.exe)?\s+(?:/k|-noexit(?:\s+-c(?:ommand)?)?)\s+(.+)$", text, re.I | re.S) if do in ("run", "open") else None
+        m = re.match(r"\s*(cmd|powershell|pwsh)(?:\.exe)?\s+(?:/k|-noexit(?:\s+-c(?:ommand)?)?)\s+(.+)$", text, re.I | re.S) if do in ("run", "open", "terminal") else None
         name = limits.TERMINAL.match(text) if do in ("run", "open") else None
         if do == "terminal" or name or m:
             kind = "cmd" if (m or name) and re.match(r"cmd|command", (m or name)[1], re.I) else self.shell
@@ -623,8 +663,13 @@ class Hands:
             if do == "type_enter" and not self.allowed(limits.question("type_enter", it, win, text)):
                 return False, "the user said no. Do not try this again another way"
             text = text.replace("\\n", "\n")
+            bar = app in self.cfg["browsers"] and re.search(r"address|search (bar|with)|url", it["name"] or "", re.I)
+            if bar:
+                text = text.strip().strip("\"")
+            old = win.get("title", "")
             how = pc.type(n, text, do == "type_enter")
-            pc.settle(0.1) if do == "type_enter" else None
+            if do == "type_enter":
+                pc.page_opens(old) if bar else pc.settle(0.1)
             return True, how
         button, count = ("right" if do == "right_click" else "left"), (2 if do == "double_click" else 1)
         if do == "click_at":

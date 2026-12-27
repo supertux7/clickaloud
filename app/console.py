@@ -94,7 +94,7 @@ def main():
         shown = shown[at + 1:]
         if done:
             shown = shown[:-1]
-    sys.stdout.buffer.write(json.dumps({"text": "\n".join(x for x in shown if x), "done": done}).encode())
+    sys.stdout.buffer.write(json.dumps({"text": "\n".join(x for x in shown if x), "done": done, "cut": bool(text) and at < 0}).encode())
 
 
 if __name__ == "__main__":
