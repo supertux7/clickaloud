@@ -1,0 +1,507 @@
+"""Everything between the window and the agent: words, tasks, answers and settings."""
+import difflib, json, os, queue, re, threading, time, unicodedata
+from pathlib import Path
+
+import agent
+import browser
+import knows
+import learned
+import limits
+
+HERE = Path(__file__).resolve().parent
+VERSION = "0.9.1"
+DEFAULTS = {"context": 16384, "max_steps": 300,
+            "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
+            "browser": "", "browser_path": "",
+            "models": "", "keys": {},
+            "whole_pc": True, "closed": "", "every_picture": False,
+            "yolo": False, "on_top": True, "direct": False,                    # joins the pages of the open browser, which needs a permission in there
+            "own_browser": False, "chosen": False, "use_cookies": True, "use_history": False, "search": "https://search.brave.com/search?q="}
+WEB = re.compile(r"\b(web ?sites?|web|browser|tabs?|pages?|youtube|google|video|videos|quiz|questions?|form|links?|https?|www|\w+\.(com|org|net|io|gov|edu|tv))\b", re.I)
+PC = re.compile(r"\b(files?|folders?|desktop|downloads?|documents|windows|program|programs|app|apps|settings|pc|computer|screens?|monitors?|drive|disk|command|"
+                r"powershell|task manager|explorer|volume|wallpaper|notepad|calculator|steam|discord|spotify|screenshot|start menu|taskbar|bluetooth|wi-?fi|bookmarks?|"
+                r"maximi[sz]e|minimi[sz]e|full ?screen|extensions?|address bar|the window|this window|mouse|keyboard|clipboard)\b", re.I)
+ROUTE = {"type": "object", "additionalProperties": False, "required": ["where"], "properties": {"where": {"type": "string", "enum": ["web", "pc"]}}}
+YES = {"yes", "yeah", "yep", "yup", "sure", "okay", "ok", "confirm", "correct", "absolutely", "always"}
+PRACTICE = object()                             # the built-in test page
+NO = {"no", "nope", "nah", "stop", "cancel", "don't", "dont", "wait", "not", "never", "abort", "quit"}
+QUICK = [(r"(go )?back", "back"), (r"scroll (down|up)( a (bit|little))?|page (down|up)", "scroll"),
+         (r"(open )?(up )?(a |another )?new tab( (on|in) (this|here|brave|chrome|(the|my|this) (browser|window)))?", "new_tab"), (r"(switch|next) tabs?", "next_tab"),
+         (r"close (the |this )?tab", "close_tab")]
+
+
+def plain(text):
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9' ]", " ", text.lower().replace("\u2019", "'")).split()
+
+
+FILLER = {"um", "uh", "er", "hm", "hmm", "so", "and", "oh", "ah", "hey", "hi", "hello", "yo", "ok", "okay", "please", "well", "alright"}
+COMMON = {"the", "a", "an", "i", "you", "he", "she", "we", "they", "it", "is", "my", "me", "to", "this", "that", "what", "yeah"}
+
+
+def bad_wake(text):
+    """Why this can't be the wake word, or ''."""
+    w = plain(text)
+    if not w:
+        return "It needs English letters, because the ears only know English."
+    if set(w) <= FILLER | COMMON | YES | NO:
+        return "People say that all the time. Pick another one."
+    if len("".join(w)) < 3:
+        return "That is too short to hear well. Pick another one."
+    return ""
+
+
+def words(text):
+    """Every word with the place where it ends."""
+    return [(m[0].lower(), m.end()) for m in re.finditer(r"[a-z0-9']+", text.replace("\u2019", "'"), re.I)]
+
+
+def squash(parts):
+    return re.sub(r"[^a-z0-9]", "", "".join(parts))
+
+
+def alike(said, want):
+    """Both are lists of words. The ears may spell a name a bit differently, or split it, like "jar vis"."""
+    def near(a, b, least):
+        return difflib.SequenceMatcher(None, a, b, False).ratio() >= least
+    if len(said) == len(want):
+        return all(near(a, b, 0.75 if len(b) > 4 else 0.8) for a, b in zip(said, want))
+    return near(squash(said), squash(want), 0.88)
+
+
+def after_wake(text, wake, taught=()):
+    """The command after the wake word, '' if only the wake word was said, None if it was not said.
+    Only an "um" or "hey" may come before it, so "my browser is slow" does not count.
+    taught: what the ears wrote when the user practiced the wake word in the settings."""
+    want, said = plain(wake), words(text)
+    for i in range(min(4, len(said))):
+        for n in range(1, min(len(want) + 3, len(said) - i) + 1):
+            part = [w for w, _ in said[i:i + n]]
+            if want and alike(part, want) or squash(part) in taught:
+                return text[said[i + n - 1][1]:].lstrip(" ,.!?;:-\u2026").rstrip()
+        if said[i][0] not in FILLER:
+            break
+    return None
+
+
+def is_yes(text):
+    w = plain(text)
+    return bool(w) and len(w) <= 6 and not set(w) & NO and (bool(set(w) & YES) or " ".join(w) in ("do it", "go ahead"))
+
+
+def is_stop(text):
+    w = plain(text)
+    return len(w) <= 4 and bool(set(w) & {"stop", "cancel", "abort"}) and not set(w) & {"don't", "dont", "not"}
+
+
+def quick(text):
+    """Simple commands that do not need the AI."""
+    t = " ".join(w for w in plain(text) if w != "please")
+    for pattern, action in QUICK:
+        if re.fullmatch(pattern, t):
+            return ("scroll_up" if "up" in t.split() else "scroll_down") if action == "scroll" else action
+    return None
+
+
+def stay_awake(on):
+    """Keeps Windows from going to sleep during a long job. The screen may still turn off."""
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+
+
+class App:
+    """show(kind, text) sends things to the window: you, ai, step, progress, question, confirm, answered, busy, idle."""
+
+    def __init__(self, cfg, make_browser, speak, show, model=agent.ask_model):
+        self.cfg, self.make_browser, self.speak, self.show = cfg, make_browser, speak, show
+        cfg["is_yes"] = is_yes
+        self.tasks, self.answers = queue.Queue(), queue.Queue()
+        self.stop, self.waiting, self.busy, self.woken = threading.Event(), False, False, 0.0
+        self.running, self.browser, self.reopen = True, None, False
+        self.teaching = None                    # a list while the user practices the wake word
+        self.next_watch, self.paused = 0.0, False
+        self.number, self.stopped_at = 0, 0     # which task is running, and up to which one everything was stopped
+        self.agent = agent.Agent(cfg, None, self.ask, self.confirm, self.stop.is_set, show, model)
+        self.model = model
+        closed = [x.strip() for x in cfg["closed"].splitlines() if x.strip()]
+        cfg["closed_drives"] = [x for x in closed if re.fullmatch(r"[a-z]:?\\?", x, re.I)]
+        limits.EXTRA = [x for x in closed if x not in cfg["closed_drives"] and len(x) > 2]
+        cfg["own"] = ["SayClick\\", "VoiceBrowser\\"]             # its own folder, also under the name it had before
+        self.agent.learned = self.learned = learned.Learned(HERE / "learned.json", cfg["closed_drives"])
+        self.agent.hurry = lambda: self.stop.is_set() and self.busy or not self.tasks.empty() or not self.running
+        self.hands, self.last_used = None, ("web", 0.0)
+        if cfg["whole_pc"] and (os.name == "nt" or cfg.get("make_pc")):
+            self.give_hands()
+
+    def give_hands(self):
+        """Lets it use the whole PC, not only the browser."""
+        import hands
+        make, log = self.cfg.get("make_pc"), lambda t: self.show("log", t)
+        if not make:
+            import cursor
+            import pc
+            self.cfg["browsers"], pointer = pc.BROWSERS, cursor.Cursor(color=self.cfg.get("pointer", "#FFC400"))
+            make = lambda: pc.PC(self.cfg, pointer, log)
+        else:
+            pointer = self.cfg["pointer"]
+
+        def asker(kind, question):
+            return self.confirm(question, False) == "yes" if kind == "confirm" else self.ask(question)
+
+        def model(msgs, form, spare=False):
+            return self.model(self.cfg, msgs, form, self.agent.hurry if spare else self.stop.is_set, 1)
+
+        def on(kind, text):
+            self.show(kind, text.split(",", 1)[-1] if kind == "photo" else text)
+        self.hands = hands.Hands(self.cfg, make, pointer, self.learned, model, None, on, log, web=self.on_web, about=lambda: self.agent.about + "\n" + self.agent.rules,
+                                 asker=asker, halt=self.stop, own_thread=False)
+        self.hands.inbox = self.agent.inbox
+        self.agent.pc = self.on_pc
+
+    @property
+    def by_hand(self):
+        """Uses the open browser from the outside like a person, so the browser does not have to be asked for anything."""
+        return bool(self.hands and self.cfg["own_browser"] and not self.cfg["direct"])
+
+    def do_quick(self, action):
+        """Back, tabs and scrolling in the open browser, without the AI."""
+        def go(pc):
+            pc.use_front(() if "scroll" in action else knows.BROWSER)
+            if not pc.target:
+                return "There is no window for that."
+            if "scroll" in action:
+                pc.scroll(-1 if action == "scroll_down" else 1)
+                return "Scrolled."
+            pc.key({"back": "alt+left", "new_tab": "ctrl+t", "next_tab": "ctrl+tab", "close_tab": "ctrl+w"}[action])
+            return done
+        done = {"back": "Went back.", "new_tab": "Opened a new tab.", "next_tab": "Switched tab.", "close_tab": "Closed the tab."}[action]
+        return self.hands.quick(go)
+
+    def on_web(self, task):
+        """The hands need something done on a website."""
+        self.open_browser()
+        self.browser.use_open_tab(task)
+        old, self.agent.pc = self.agent.pc, None        # not back and forth forever
+        try:
+            return self.agent.run(task)
+        finally:
+            self.agent.pc = old
+
+    def on_pc(self, task):
+        """The browser part needs something done outside the browser."""
+        old, self.hands.web = self.hands.web, None
+        try:
+            return self.hands.work(task) or "stopped"
+        finally:
+            self.hands.web = old
+
+    def where(self, task):
+        """Is this a job for the browser or for the rest of the PC?"""
+        web, pc = bool(WEB.search(task)), bool(PC.search(task))
+        if self.by_hand:
+            return "pc"
+        if self.hands and knows.AROUND.search(task):       # it is around the page, so the whole window has to be seen
+            return "pc"
+        if not self.hands or web and not pc:
+            return "web"
+        if pc and not web:
+            return "pc"
+        if not web and not pc and time.time() - self.last_used[1] < 300:       # "unmute it": goes on where the last task was
+            return self.last_used[0]
+        try:
+            raw = self.model(self.cfg, [{"role": "user", "content":
+                             "A user gives an assistant this task. Does it happen on a website or in the browser (web), or in other Windows programs, files or "
+                             f"settings (pc)? If it needs both, say where it starts.\n\nTask: {task}"}], ROUTE, self.stop.is_set)
+            return agent.dig(raw)["where"]
+        except (ValueError, KeyError, TypeError):
+            return "web"
+
+    # ---- called by the ears or the window ----
+    def heard(self, text, typed=False):
+        if self.teaching is not None and not typed:
+            self.learn(text)
+            return
+        command = after_wake(text, self.cfg["wake"], self.taught())
+        if self.busy:
+            said = command or text
+            if is_stop(said):
+                self.show("you", said)
+                self.halt()
+            elif self.waiting:
+                self.show("you", said)
+                self.answers.put(said)
+            elif typed or command:              # advice while it works, like "skip question 5"
+                self.show("you", said)
+                self.agent.inbox.append(said)
+            return
+        if command is None:
+            if not typed and time.time() - self.woken > 8:
+                return                          # not talking to us, so it is dropped
+            command = text
+        if not command:
+            self.woken = time.time()
+            self.show("step", "Yes?")
+            return
+        self.woken = 0.0
+        self.show("you", command)
+        self.learned.heard(command)
+        if " ".join(plain(command)) in ("stop", "stop it", "stop that", "cancel"):     # also stops looking out for buttons
+            self.stop.set()
+            self.show("aside", "Okay, I leave everything alone until you ask for something.")
+            return
+        self.begin(command)
+
+    def begin(self, task):
+        self.busy = True                        # from now on, new words belong to this task
+        self.number += 1
+        self.show("busy", "")
+        self.tasks.put((self.number, task))
+
+    def taught(self):
+        """How the ears write the wake word that is set now."""
+        known = self.cfg["taught"]
+        return known.get(" ".join(plain(self.cfg["wake"])), ()) if isinstance(known, dict) else ()
+
+    def learn(self, text):
+        """Three tries at the wake word. Remembers how the ears write it, if that is not known yet."""
+        s = squash(plain(text))
+        if after_wake(text, self.cfg["wake"], self.taught()) == "":
+            self.teaching.append("")
+            note = "I know that one"
+        elif not 3 <= len(s) <= 24 or len(plain(text)) > len(plain(self.cfg["wake"])) + 3 or bad_wake(text):
+            note = "that can't be it, say only the wake word"
+        else:
+            self.teaching.append(s)
+            note = "learned"
+        self.show("taught", (len(self.teaching), f'I heard "{text.strip(" .!?")}", {note}.'))
+
+    def practice(self):
+        if not self.busy:
+            self.show("you", "Do the practice test")
+            self.begin(PRACTICE)
+
+    def halt(self):
+        """Stops at once. The window is free again right away, even if something still needs a moment to end."""
+        if not self.busy:
+            return
+        self.stop.set()
+        self.stopped_at = self.number
+        self.busy = self.waiting = False
+        self.answers.put(None)
+        if self.hands:
+            self.hands.stop_now()
+        self.show("answered", "")
+        self.show("ai", "Stopped.")
+        self.show("idle", "")
+
+    # ---- used by the agent ----
+    def say(self, text, kind="ai"):
+        if self.stop.is_set():                  # it was stopped, so nothing more about that task
+            return
+        self.show(kind, text)
+        self.speak(text)
+
+    def ask(self, question, kind="question", seconds=1800):
+        """Waits up to half an hour, so a long job is not lost when the user steps away."""
+        while not self.answers.empty():
+            self.answers.get()
+        if self.stop.is_set():
+            return None
+        if self.cfg["yolo"]:
+            return None if "private" in question else "yes" if "keep going" in question else "No questions now. Decide yourself what fits best."
+        self.waiting = True                     # before speaking, so a fast answer counts
+        self.say(question, kind)
+        try:
+            return self.answers.get(timeout=seconds)
+        except queue.Empty:
+            return None
+        finally:
+            self.waiting = False
+            self.show("answered", "")
+
+    def confirm(self, question, may_repeat):
+        if self.cfg["yolo"]:
+            why = limits.yolo_refuses(question)
+            self.show("log", f"YOLO, {'not done, ' + why if why else 'did it without asking'}: {question[:200]}")
+            return "no" if why else "yes"
+        a = self.ask(question, "confirm all" if may_repeat else "confirm")
+        if not a or not is_yes(a):
+            return "no"
+        return "always" if may_repeat and "always" in plain(a) else "yes"
+
+    # ---- the browser may only be touched from the thread that runs this ----
+    def loop(self):
+        try:
+            self.open_browser()
+        except browser.NeedsSetup as e:
+            self.show("setup done", "")
+            self.show("ai", str(e))
+        except Exception as e:
+            self.show("error", f"The browser did not open. If this app is already running, close it first. {str(e)[:200]}")
+        while self.running:
+            try:
+                number, task = self.tasks.get(timeout=0.3)
+                if number <= self.stopped_at:
+                    continue                    # stopped before it even started
+                self.stop.clear()
+                if number <= self.stopped_at:   # stopped in this very moment
+                    self.stop.set()
+                    continue
+                self.work(task, number)
+            except queue.Empty:
+                self.watch()
+        if self.browser:
+            self.browser.close()
+
+    def watch(self):
+        """Between tasks: when a button shows up that one of the user's rules names, the AI has a look at it."""
+        brain = self.cfg.get("engine")
+        if time.time() < self.next_watch or not self.cfg["watch"] or self.paused or self.stop.is_set() or not self.browser or \
+                brain and not (brain.way and brain.alive()):
+            return
+        self.next_watch = time.time() + 1.5
+        rules = notes("my_rules.txt", 2000)
+        try:
+            said = self.agent.watch(rules) if rules else None
+            if said:
+                self.show("aside", said)
+        except Exception as e:                  # not worth bothering the user, it tries again a bit later
+            self.next_watch = time.time() + 20
+            self.show("log", f"watching: {e!r}"[:400])
+
+    def open_browser(self):
+        if self.reopen and self.browser:        # the settings changed
+            self.browser.close()
+            self.browser = self.agent.browser = None
+        self.reopen = False
+        if self.by_hand:
+            return
+        self.wait_for_setup()
+        if self.browser is None or not self.browser.alive():
+            if self.browser:
+                self.browser.close()
+            self.browser = self.agent.browser = None
+            self.browser = self.agent.browser = self.make_browser()
+
+    def wait_for_setup(self):
+        """The user's own browser has to be told once to let us in. Goes on by itself when that is done."""
+        c = self.cfg
+        if not c["own_browser"] or self.browser and self.browser.alive():
+            return
+        name, told, end = c.get("browser_now") or "brave", False, time.time() + 600
+        while self.running and not self.stop.is_set() and c["own_browser"]:
+            try:
+                browser.debug_address(browser.data_folder(name), name)
+                self.show("setup done", f"Connecting. Press Allow in {name.capitalize()} if it asks.")
+                return
+            except browser.NeedsSetup as e:
+                if not told:
+                    self.show("setup", name)
+                    told = True
+                if time.time() > end:
+                    raise e
+            time.sleep(1)
+        self.show("setup done", "")
+
+    def work(self, task, number=0):
+        stay_awake(True)
+        used = result = None
+        try:
+            if self.reopen:
+                self.open_browser()
+            if self.hands:
+                self.hands.web = None if self.by_hand else self.on_web
+            if self.by_hand and task is not PRACTICE and quick(task):
+                said = self.do_quick(quick(task))
+                if said and not self.stop.is_set():
+                    self.show("note", said)
+                return
+            if self.by_hand and task is PRACTICE:
+                self.agent.about = self.agent.rules = ""
+                self.hands.quick(lambda pc: pc.open(("url", (HERE / "practice.html").as_uri(), "")))
+                self.say(self.hands.work("Do the practice test in this browser window. Press Start, answer every question on every page, "
+                                         "submit it, and tell me the score.") or "Stopped.")
+                return
+            if task is not PRACTICE and not quick(task) and self.where(task) == "pc":
+                self.agent.about, self.agent.rules = notes("about_me.txt", 2500), notes("my_rules.txt", 2000)
+                used, result = self.hands, self.hands.work(task)
+                self.say(result or "Stopped.")
+                return
+            self.open_browser()
+            if task is PRACTICE:
+                self.browser.open_practice()
+                self.say(self.agent.run("Do the practice test on this page. Press Start, answer every question on every "
+                                        "page, submit it, and tell me the score."))
+                return
+            fast = quick(task)
+            if fast:
+                self.browser.use_open_tab(task)
+                try:
+                    self.show("note", self.browser.do(fast).capitalize())
+                except browser.Refused as e:
+                    self.say(str(e).capitalize())
+                return
+            self.browser.use_open_tab(task)
+            self.agent.about, self.agent.rules = notes("about_me.txt", 2500), notes("my_rules.txt", 2000)
+            used, result = self.agent, self.agent.run(task)
+            self.say(result)
+        except browser.NeedsSetup as e:
+            self.show("setup done", "")
+            self.show("ai", str(e))
+        except agent.ModelProblem as e:
+            if self.stop.is_set():
+                return
+            self.say("The AI is not working right now.")
+            self.show("error", str(e))
+        except Exception as e:
+            if self.stop.is_set():
+                return
+            self.say("Something went wrong with the browser.")
+            self.show("error", repr(e)[:400])
+        finally:
+            stay_awake(False)
+            if self.number == number or not number:     # else there is a new task already
+                was, self.busy = self.busy, False
+                if was:
+                    self.show("idle", "")
+        if used:
+            self.last_used = ("pc" if used is self.hands else "web", time.time())
+        if used and self.running:
+            try:
+                for x in used.look_back(result) or []:
+                    self.show("log", f"learned: {x}")
+            except Exception as e:
+                self.show("log", f"looking back: {e!r}"[:300])
+
+
+def notes(name, most):
+    """What the user wrote in a text box in the settings."""
+    path = HERE / name
+    return path.read_text(encoding="utf-8-sig", errors="replace").strip()[:most] if path.exists() else ""
+
+
+def load():
+    path = HERE / "config.json"
+    return {**DEFAULTS, **(json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {})}
+
+
+def save(cfg, **new):
+    path = HERE / "config.json"
+    old = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    path.write_text(json.dumps({**old, **new}, indent=2, ensure_ascii=False), encoding="utf-8")
+    cfg.update(new)
+
+
+def pick_browser(cfg):
+    """Returns (name, path). Raises ValueError with a readable reason."""
+    if cfg["browser_path"]:                     # for a portable copy
+        path = Path(cfg["browser_path"])
+        if path.name.lower() not in ("brave.exe", "chrome.exe") or not path.is_file():
+            raise ValueError("browser_path in config.json must point to brave.exe or chrome.exe.")
+        return cfg["browser"] if cfg["browser"] in browser.BROWSERS else "chromium", str(path)
+    found = browser.find_browsers()
+    if not found:
+        raise ValueError("No supported browser was found. Install Brave, Chrome or Chromium first.")
+    name = cfg["browser"] if cfg["browser"] in found else next(iter(found))
+    return name, found[name]

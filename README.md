@@ -1,0 +1,86 @@
+# SayClick
+
+**Tell your Windows PC what to do.** You say it or type it, and an AI on your own PC clicks, types and browses for you.
+
+![SayClick asking before it submits a practice test, and its settings](docs/screenshot.png)
+
+- **It runs on your PC.** No account, no monthly fee, no cloud AI.
+- **It uses your normal browser and programs**, with its own pointer, so your mouse mostly stays yours.
+- **It learns.** It remembers what worked, where things are, and what you told it was wrong.
+- **You stay in charge.** It asks before it sends, deletes, buys, installs or changes something. One shortcut stops it at once.
+
+Things you can say:
+
+> browser, open YouTube and find lofi music
+>
+> browser, how full is my drive?
+>
+> browser, open Notepad and write a short poem
+
+"browser" is the word that wakes it up. You can pick another one.
+
+## Be careful with it
+
+SayClick is an early version, and **the AI can be wrong**. It really clicks and types on your PC, signed in as you.
+
+- Watch it while it works, and check anything important.
+- A bad web page can try to trick an AI. Stop it if it does something you did not ask for.
+- **YOLO mode** turns the questions off. Mistakes like deleted files or sent messages can't always be undone.
+- It is built to stay away from passwords, wallets and bank sites, but no filter is perfect. You can lock more places in the settings.
+
+It comes without any warranty, see the [license](LICENSE).
+
+## What you need
+
+| | |
+|---|---|
+| Windows | 10 or 11, 64-bit |
+| Memory | about 32 GB |
+| Graphics card | 8 GB or more |
+| Free space | 40 GB, best on an SSD |
+| Browser | Brave, Chrome or Chromium |
+
+## Install
+
+1. Download `SayClickSetup.exe` from the [Releases](../../releases) page and open it.
+2. Windows warns about it, because the file is not signed yet. Choose **More info**, then **Run anyway**. If you would rather not trust a file, you can read the code here and [build it yourself](#build-it-yourself).
+3. Open SayClick. The first time it downloads the AI, about 33 GB.
+
+To update, run the new Setup. Your settings and the AI files are kept. To remove it, use Installed apps in the Windows settings.
+
+## Shortcuts
+
+| Keys | What happens |
+|---|---|
+| Ctrl+Alt+S | stop the task |
+| Ctrl+Alt+M | microphone on or off |
+| Ctrl+Alt+H | hide or show the window |
+
+There is more in the [manual](installer/README.txt).
+
+## What goes over the internet
+
+Your voice, your screen and your tasks are handled on your PC. The app downloads its parts and the AI when you set it up. After that, only the websites and programs it uses for you go online, the same as when you use them yourself.
+
+## Build it yourself
+
+On Linux with `nsis` and `gcc-mingw-w64`:
+
+```
+bash installer/build.sh
+```
+
+That makes `SayClickSetup.exe`. The app is plain Python in [`app`](app), and `gui.py` starts it.
+
+## Found a problem?
+
+Open an [issue](../../issues) and say what you asked for and what it did. `log.txt` in the app folder helps, but **read it first and take out private things**, because it contains what you said and what was on the screen.
+
+## Credits
+
+- AI: [Qwen4 35B](https://huggingface.co/Qwen) by Qwen (Apache 2.0), packed by [Unsloth](https://huggingface.co/unsloth), run by [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT)
+- Speech: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0), with the Parakeet TDT 0.6B v2 model by NVIDIA (CC BY 4.0) and the Kokoro voices (Apache 2.0)
+- Window: Qt for Python (LGPL). Browser control: Playwright (Apache 2.0)
+- Font: Figtree (SIL Open Font License)
+
+SayClick itself is under the [GPL 3.0](LICENSE). Made with the help of Claude.

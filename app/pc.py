@@ -1,0 +1,998 @@
+"""What the AI can see and do on this PC. Buttons are pressed through Windows itself (UI Automation),
+so your mouse stays where it is. Only programs that ignore that get a real click, and then your mouse is put back."""
+import base64, difflib, os, re, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+from urllib.parse import quote_plus
+
+import cv2
+import numpy as np
+
+import limits
+import winapi as w
+
+NO_WINDOW = 0x08000000
+ROLES = {50000: "button", 50002: "checkbox", 50003: "list box", 50004: "text box", 50005: "link", 50007: "list item", 50011: "menu item",
+         50013: "option", 50015: "slider", 50016: "number box", 50019: "tab", 50024: "tree item", 50029: "data item", 50031: "button", 50030: "document",
+         50035: "column"}
+MAYBE = {50006: "picture", 50025: "thing", 50026: "group", 50020: "text", 50033: "area"}      # only if it can be pressed
+TEXT, EDIT, DOCUMENT, TOOLBAR, WINDOW, GROUP = 50020, 50004, 50030, 50021, 50032, 50026
+NAME, KIND, OFFSCREEN, PASSWORD, FOCUS, FOCUSABLE, ENABLED, AID = 30005, 30003, 30022, 30019, 30008, 30009, 30010, 30011
+CAN = {"press": 30031, "toggle": 30041, "select": 30036, "expand": 30028, "value": 30043, "scroll": 30034}
+VALUE, READONLY, TOGGLED, SELECTED, EXPANDED = 30045, 30046, 30086, 30079, 30070
+PATTERN = {"press": (10000, "IUIAutomationInvokePattern"), "toggle": (10015, "IUIAutomationTogglePattern"), "value": (10002, "IUIAutomationValuePattern"),
+           "select": (10010, "IUIAutomationSelectionItemPattern"), "expand": (10005, "IUIAutomationExpandCollapsePattern"),
+           "scroll": (10004, "IUIAutomationScrollPattern"), "show": (10017, "IUIAutomationScrollItemPattern"),
+           "default": (10018, "IUIAutomationLegacyIAccessiblePattern")}
+POPUPS = {"#32768", "Xaml_WindowedPopupClass", "DropDown", "ComboLBox", "ToolbarWindow32"}
+BROWSERS = {"chrome", "chromium", "brave", "msedge", "firefox", "librewolf", "opera", "vivaldi", "zen", "waterfox"}
+DEAF = ("Chrome_WidgetWin", "MozillaWindowClass", "UnityWndClass", "SDL_app", "GLFW", "UnrealWindow", "ApplicationFrameWindow", "CoreWindow", "SunAwt",
+        "LWJGL", "WinUIDesktop", "CabinetWClass", "Qt")       # these ignore clicks that are only sent as a message
+
+
+class Refused(Exception):
+    """Not allowed or not possible. The text is for the AI."""
+
+
+def tidy(s, most=90):
+    s = " ".join("".join(c if c.isprintable() else " " for c in str(s or "")).split())
+    return s if len(s) <= most else s[:most - 1] + "\u2026"
+
+
+def later(f, seconds):
+    """Runs f on its own thread, because some programs only answer once their window closes. Returns (finished, result)."""
+    box, done = [], threading.Event()
+
+    def go():
+        w.dpi_aware()
+        import comtypes
+        comtypes.CoInitializeEx(0)
+        try:
+            box.append((True, f()))
+        except Exception as e:
+            box.append((False, e))
+        finally:
+            done.set()
+    threading.Thread(target=go, daemon=True).start()
+    if not done.wait(seconds):
+        return False, None
+    good, r = box[0]
+    if not good:
+        raise r
+    return True, r
+
+
+class PC:
+    def __init__(self, cfg, cursor, log=print):
+        self.cfg, self.cursor, self.log = cfg, cursor, log
+        self.items, self.target, self.screen, self.view, self.hide = {}, None, 0, None, []
+        self.failed = False
+        self.known, self.known_for, self.top = {}, None, 0          # so a thing keeps its number while the window stays
+        self.stopped = lambda: False
+        self.uia = self.shell = None
+        self.menu, self.menu_at, self.process = [], 0.0, None
+
+    def start(self):
+        """Call this on the thread that will use it."""
+        w.dpi_aware()
+        sys.coinit_flags = 0
+        import comtypes
+        import comtypes.client as cc
+        comtypes.CoInitializeEx(0)
+        try:
+            self.m = m = cc.GetModule(self.cfg.get("uia_types") or "UIAutomationCore.dll")
+            try:
+                self.uia = cc.CreateObject(m.CUIAutomation8, interface=m.IUIAutomation2)
+                self.uia.ConnectionTimeout, self.uia.TransactionTimeout = 1500, 5000
+            except Exception:
+                self.uia = cc.CreateObject(m.CUIAutomation, interface=m.IUIAutomation)
+            self.want = self.uia.CreateCacheRequest()
+            for p in (NAME, KIND, OFFSCREEN, PASSWORD, FOCUS, FOCUSABLE, ENABLED, AID, 30001, VALUE, READONLY, TOGGLED, SELECTED, EXPANDED, *CAN.values()):
+                self.want.AddProperty(p)
+            self.near = self.uia.CreateAndCondition(self.uia.ControlViewCondition, self.uia.CreatePropertyCondition(OFFSCREEN, False))
+        except Exception as e:
+            self.uia = None
+            self.log(f"hands: reading buttons does not work, only pictures: {e!r}")
+        threading.Thread(target=self.list_apps, daemon=True).start()
+
+    def report(self):
+        """One line for the log, to see that everything works on this PC."""
+        t0 = time.time()
+        front = next((x for x in self.windows() if not x["closed"]), None)
+        self.target = front["hwnd"] if front else None
+        n = self.look(False)["items"]
+        t1 = time.time()
+        photo = self.look(True)["photo"]
+        self.target = None
+        self.items = {}
+        return (f"hands ready: buttons {'yes' if self.uia else 'NO'}, {len(w.screens())} screens, {n} things in the front window in {t1 - t0:.2f} s, "
+                f"picture {'ok' if photo else 'FAILED'} in {time.time() - t1:.2f} s, pointer {'yes' if getattr(self.cursor, 'on', False) else 'NO'}")
+
+    # ---- windows ----
+    def list_apps(self):
+        """Everything in the start menu."""
+        try:
+            r = self.shell_out("Get-StartApps | ForEach-Object { $_.Name + \"`t\" + $_.AppID }", 40)
+            self.menu = [tuple(x.split("\t", 1)) for x in r.splitlines() if "\t" in x]
+            self.menu_at = time.time()
+        except Exception as e:
+            self.log(f"hands: start menu: {e!r}")
+
+    def folders(self):
+        """{window: folder} of the open Explorer windows, so closed places are noticed."""
+        out = {}
+        try:
+            import comtypes.client as cc
+            self.shell = self.shell or cc.CreateObject("Shell.Application", dynamic=True)
+            ws = self.shell.Windows()
+            for i in range(ws.Count):
+                x = ws.Item(i)
+                if x is not None:
+                    from urllib.parse import unquote
+                    out[int(x.HWND)] = out.get(int(x.HWND), "") + " " + unquote(str(x.LocationURL or "")).replace("file:///", "").replace("/", "\\")
+        except Exception as e:
+            self.shell = None
+            self.log(f"hands: folders: {e!r}") if not getattr(self, "told", False) else None
+            self.told = True
+        return out
+
+    def is_closed(self, title, app, folder=""):
+        d = self.cfg["closed_drives"]
+        return limits.closed(title, d) or limits.closed(app) or limits.closed(folder, d)
+
+    def windows(self):
+        """[{hwnd, title, app, closed}] from front to back, without the desktop, the taskbar and this app itself."""
+        out, me, folders = [], os.getpid(), None
+        for h in w.all_windows():
+            title, cls = w.text_of(h), w.class_of(h)
+            style = w.user32.GetWindowLongW(h, -20)
+            if not title or title == "PopupHost" or cls in ("Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow") or w.pid_of(h) == me or \
+                    (style & 0x80 and not style & 0x40000):
+                continue
+            _, _, ww, hh = w.rect_of(h)
+            if (ww < 40 or hh < 40) and not w.user32.IsIconic(h):
+                continue
+            if cls == "CabinetWClass" and folders is None:
+                folders = self.folders()
+            out.append({"hwnd": h, "title": tidy(title, 80), "app": w.app_of(h), "closed": self.is_closed(title, w.app_of(h), (folders or {}).get(h, ""))})
+        return out
+
+    def info(self, hwnd):
+        title, app = w.text_of(hwnd), w.app_of(hwnd)
+        folder = self.folders().get(hwnd, "") if w.class_of(hwnd) == "CabinetWClass" else ""
+        return {"hwnd": hwnd, "title": tidy(title, 80), "app": app, "closed": self.is_closed(title, app, folder)}
+
+    def now(self):
+        """The window it works in. A dialog that opened on top of it counts as that window."""
+        h = self.target
+        if not h or not w.user32.IsWindow(h) or w.cloaked(h):
+            self.target = None
+            return None
+        top = w.user32.GetLastActivePopup(w.user32.GetAncestor(h, 3) or h)
+        if top and top != h and w.user32.IsWindowVisible(top) and w.text_of(top) and not w.user32.IsWindowEnabled(h):
+            self.target = top
+        return self.target
+
+    # ---- seeing ----
+    def look(self, picture=True):
+        """Returns {head, lines, photo, win, key, items, windows, screens}. photo is a data url or None."""
+        ws = self.windows()
+        h = self.now()
+        self.items, self.view, lines, hide = {}, None, [], []
+        win = next((x for x in ws if x["hwnd"] == h), None) or (self.info(h) if h else None)
+        if win and win["closed"]:
+            self.target = None
+            return self.nothing(ws)
+        if win:
+            lines, hide, shut = self.read(h, win)
+            self.hide = hide
+            if shut:
+                self.target = None
+                return self.nothing(ws)
+        front = w.user32.GetForegroundWindow()
+        head = ""
+        if win:
+            head = f"Window you work in: \"{win['title']}\" ({win['app']})" + (", minimized" if w.user32.IsIconic(h) else "") + "\n"
+        shown = [f"w{i} \"{x['title'][:50]}\" ({x['app']})" + (" in front" if x["hwnd"] == front else "")
+                 for i, x in enumerate(ws, 1) if not x["closed"] and x["hwnd"] != h][:9]
+        self.order = [x["hwnd"] if not x["closed"] else None for x in ws]
+        n = len(w.screens())
+        head += ("Other windows: " if win else "Open windows: ") + ("; ".join(shown) or "none") + "\n"
+        head += "" if win else f"The picture shows screen {self.screen + 1} of {n}.\n" if picture else ""
+        photo = self.picture(h, win, ws, hide) if picture else None
+        if win and w.user32.IsHungAppWindow(h):
+            lines = ["(this program does not answer right now, it may still be loading. Do not wait for it more than once)"]
+        if win and not lines:
+            lines = ["(nothing could be read in this window, use the picture and click_at)"]
+        return {"head": head, "lines": lines, "photo": photo, "win": win, "key": (h if win else None, (win or {}).get("app")), "items": len(self.items),
+                "windows": [i for i, x in enumerate(ws, 1) if not x["closed"] and x["hwnd"] != h][:9], "screens": n}
+
+    def nothing(self, ws):
+        self.items, self.view = {}, None
+        self.order = [x["hwnd"] if not x["closed"] else None for x in ws]
+        return {"head": "That place is off limits. Do not try to look at it. Use something else or stop.\n", "lines": [], "photo": None, "win": None,
+                "key": "closed", "items": 0, "windows": [i for i, x in enumerate(ws, 1) if not x["closed"]][:9], "screens": len(w.screens())}
+
+    def use_front(self, best=(), task=""):
+        """Start in the window that the task names, or in the front one of these programs, or in the one the user has in front."""
+        ws = [x for x in self.windows()]
+        said = {x for x in re.findall(r"[a-z0-9]{4,}", task.lower())} - {"window", "windows", "close", "open", "page", "click", "with", "this", "that", "from", "back"}
+        named = next((x for x in ws if not x["closed"] and (x["app"].replace("webhelper", "") in said or
+                                                            {q for q in re.findall(r"[a-z0-9]{4,}", x["title"].lower())} & said)), None) if said else None
+        x = named or next((x for x in ws if x["app"] in best and not x["closed"]), None) or next(iter(ws), None)
+        self.target = x["hwnd"] if x and not x["closed"] and not w.user32.IsIconic(x["hwnd"]) else None
+
+    def nodes(self, hwnd):
+        if not self.uia or w.user32.IsHungAppWindow(hwnd):
+            return []
+
+        def go():
+            e = self.uia.ElementFromHandle(hwnd)
+            a = e.FindAllBuildCache(4, self.near, self.want)
+            return [a.GetElement(i) for i in range(min(a.Length, 1500))] if a else []
+        try:
+            ok, r = later(go, 7)
+            return r if ok else []
+        except Exception as e:
+            self.log(f"hands: reading a window failed: {e!r}")
+            return []
+
+    def read(self, hwnd, win):
+        """The window as numbered lines. Also returns the places to paint over, and whether the whole window is off limits."""
+        x0, y0, ww, hh = w.rect_of(hwnd)
+        pid, groups = w.pid_of(hwnd), [(hwnd, (x0, y0, ww, hh))]
+        for p in w.all_windows():
+            if p != hwnd and w.pid_of(p) == pid and (w.class_of(p) in POPUPS or w.text_of(p) == "PopupHost"):
+                groups.insert(0, (p, w.rect_of(p)))             # an open menu comes first
+        lines, hide, said, size, drives = [], [], set(), 0, self.cfg["closed_drives"]
+        every = []
+        for h, area in groups:
+            for e in self.nodes(h):
+                try:
+                    get, r = e.GetCachedPropertyValue, e.CachedBoundingRectangle
+                    kind, name = get(KIND), tidy(get(NAME))
+                    box = (r.left, r.top, r.right - r.left, r.bottom - r.top)
+                    if box[2] < 3 or box[3] < 3 or box[0] >= area[0] + area[2] or box[1] >= area[1] + area[3] or box[0] + box[2] <= area[0] or \
+                            box[1] + box[3] <= area[1]:
+                        continue
+                    secret = bool(get(PASSWORD))
+                    value = "" if secret else str(get(VALUE) or "")
+                    if limits.closed(name, drives) or limits.closed(value[:300], drives):
+                        if kind in (EDIT, TOOLBAR) and win["app"] == "explorer":
+                            return [], [], True
+                        hide.append(box)
+                        continue
+                    if win["app"] in BROWSERS and kind == EDIT and limits.MONEY.search(value[:120]):
+                        return [], [], True
+                    if kind == DOCUMENT and not value and not secret and get(FOCUSABLE) and win["app"] not in BROWSERS:
+                        value = self.text_in(e)
+                        if limits.closed(value, drives):
+                            value = ""
+                    every.append((e, kind, name, value, box, secret, {k: bool(get(i)) for k, i in CAN.items()}))
+                except Exception:
+                    continue
+        if self.known_for != hwnd or self.top > 700:
+            self.known, self.known_for, self.top = {}, hwnd, 0
+        count, row = {}, None
+        if win["app"] in BROWSERS:              # first what is around the web page, row by row, from left to right
+            pages = [x for x in every if x[1] == DOCUMENT and x[4][3] > hh * 0.4 and x[4][2] > ww * 0.3]
+            top = min((x[4][1] for x in pages), default=0)
+            bar = [x for x in every if x[4][1] + x[4][3] <= top + 6 and x[4][3] < 90] if pages else []
+            if bar:
+                ids, rows = {id(x) for x in bar}, []
+                for x in sorted(bar, key=lambda x: x[4][1] + x[4][3] / 2):
+                    middle = x[4][1] + x[4][3] / 2
+                    rows[-1][1].append(x) if rows and middle - rows[-1][0] < 14 else rows.append((middle, [x]))
+                names = {}
+                for i, (_, r) in enumerate(rows):
+                    r.sort(key=lambda x: x[4][0])
+                    names[id(r[0])] = f"-- around the page, row {i + 1} of {len(rows)}, from left to right" + (" (right above the page)" if i == len(rows) - 1 else "")
+                rest = [x for x in every if id(x) not in ids]
+                every = [x for _, r in rows for x in r] + rest
+                row = (names, id(rest[0]) if rest else None)
+        for x in every:
+            e, kind, name, value, box, secret, can = x
+            if row and id(x) in row[0]:
+                lines.append(row[0][id(x)])
+            elif row and id(x) == row[1]:
+                lines.append("-- the web page")
+            get = e.GetCachedPropertyValue
+            role = ROLES.get(kind)
+            lines_in = bool(get(FOCUSABLE)) and not get(READONLY)
+            if kind == DOCUMENT and (not lines_in or win["app"] in BROWSERS and box[3] > hh * 0.5):
+                role = None                     # the web page itself, not a place to type
+            if not role and kind in MAYBE and (can["press"] or can["toggle"] or can["select"]) and (name or kind == 50006):
+                role = MAYBE[kind]
+            if not role and kind == GROUP and lines_in and can["value"] and win["app"] in BROWSERS:
+                role = "text box"
+            if role and len(self.items) < 130 and size < 5200:
+                who = role, name, str(get(AID))[:60]
+                count[who] = count.get(who, 0) + 1
+                if (*who, count[who]) not in self.known:
+                    self.top += 1
+                    self.known[(*who, count[who])] = self.top
+                n = self.known[(*who, count[who])]
+                state = []
+                if role in ("text box", "number box", "document", "list box", "slider") and value and not secret:
+                    state.append(f"has \"{tidy(value, 160)}\"")
+                if can["toggle"]:
+                    state.append({1: "on", 0: "off"}.get(get(TOGGLED), "half"))
+                if can["select"] and get(SELECTED):
+                    state.append("selected")
+                if can["expand"] and get(EXPANDED) == 1:
+                    state.append("open")
+                if not get(ENABLED):
+                    state.append("greyed out")
+                if get(FOCUS):
+                    state.append("has the cursor")
+                if secret:
+                    state.append("password, only the user types here")
+                self.items[n] = {"el": e, "name": name, "role": role, "box": box, "can": can, "secret": secret, "value": value, "enabled": bool(get(ENABLED)),
+                                 "lines": kind == DOCUMENT or box[3] > 70, "readonly": bool(get(READONLY)), "id": tidy(get(AID), 60)}
+                line = f"[{n}] {role} \"{name}\"" + (" (" + ", ".join(state) + ")" if state else "")
+                said.add(name)
+            elif kind == TEXT and name and name not in said and size < 6500:
+                said.add(name)
+                line = tidy(name, 220)
+            else:
+                continue
+            size += len(line)
+            lines.append(line)
+        return lines, hide, False
+
+    def text_in(self, e):
+        """What is written in an editor like Notepad."""
+        try:
+            p = e.GetCurrentPattern(10014)
+            return str(p.QueryInterface(self.m.IUIAutomationTextPattern).DocumentRange.GetText(400) or "") if p else ""
+        except Exception:
+            return ""
+
+    def picture(self, hwnd, win, ws, hide):
+        try:
+            if win and not w.user32.IsIconic(hwnd):
+                rect = w.rect_of(hwnd)
+                img = w.grab(rect) if w.in_view(hwnd) else self.hidden_picture(hwnd)
+                if img is None:
+                    return None
+            else:
+                all_ = w.screens()
+                s = all_[min(self.screen, len(all_) - 1)]
+                rect = s["left"], s["top"], s["width"], s["height"]
+                img = w.grab(rect)
+                hide = [w.rect_of(x["hwnd"]) for x in ws if x["closed"] and not w.user32.IsIconic(x["hwnd"])]
+        except (OSError, ValueError) as e:
+            self.log(f"hands: picture: {e!r}")
+            return None
+        x0, y0 = rect[:2]
+        for x, y, a, b in hide:
+            cv2.rectangle(img, (int(x - x0), int(y - y0)), (int(x - x0 + a), int(y - y0 + b)), (20, 20, 20), -1)
+        k = min(1.0, (900 * 1024 / (img.shape[0] * img.shape[1])) ** 0.5)
+        if k < 1:
+            img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+        for n, it in list(self.items.items())[:70]:
+            x, y = int((it["box"][0] - x0) * k), int((it["box"][1] - y0) * k)
+            a = 7 * len(str(n)) + 4
+            x, y = max(0, min(img.shape[1] - a, x)), max(0, min(img.shape[0] - 12, y))
+            cv2.rectangle(img, (x, y), (x + a, y + 12), (43, 20, 229), -1)
+            cv2.putText(img, str(n), (x + 2, y + 10), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (255, 255, 255), 1, cv2.LINE_AA)
+        self.view = rect
+        ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        return "data:image/jpeg;base64," + base64.b64encode(jpg).decode()
+
+    @staticmethod
+    def hidden_picture(hwnd):
+        """A window that others cover has to draw itself for us. A program that is loading or hangs may never answer."""
+        if w.user32.IsHungAppWindow(hwnd):
+            return None
+        return later(lambda: w.grab_window(hwnd), 1.5)[1]
+
+    # ---- helpers for doing ----
+    def item(self, n):
+        if n not in self.items:
+            raise Refused(f"there is no [{n}] right now")
+        return self.items[n]
+
+    def box(self, it):
+        """Where it is now, after the window may have moved."""
+        try:
+            r = it["el"].CurrentBoundingRectangle
+            if r.right > r.left:
+                return r.left, r.top, r.right - r.left, r.bottom - r.top
+        except Exception:
+            pass
+        return it["box"]
+
+    def still_there(self, n):
+        try:
+            r = self.items[n]["el"].CurrentBoundingRectangle
+            return n in self.items and r.right > r.left and w.user32.IsWindow(self.target)
+        except Exception:
+            return False
+
+    def point(self, text):
+        """'500,300 the play button' on the last picture, where both go from 0 to 1000."""
+        m = re.match(r"\D*(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)[\s,;:)]*(.*)", text)
+        if not m or not self.view:
+            raise Refused("click_at needs a picture and text like \"500,300 play button\". Use look first")
+        px, py = min(1000.0, float(m[1])), min(1000.0, float(m[2]))
+        return self.view[0] + self.view[2] * px / 1000, self.view[1] + self.view[3] * py / 1000, m[3].strip()
+
+    def under(self, x, y):
+        """What is at this place: {name, role, closed}."""
+        h = w.root(w.window_at(x, y))
+        name = ""
+        try:
+            from ctypes.wintypes import POINT
+            with w.ghost:
+                name = tidy(self.uia.ElementFromPoint(POINT(int(x), int(y))).CurrentName)
+        except Exception:
+            pass
+        i = self.info(h) if h else {"closed": False, "title": "", "app": "", "hwnd": None}
+        return {"name": name, "role": "", "win": i, "closed": i["closed"] or limits.closed(name, self.cfg["closed_drives"])}
+
+    def use(self, it, how):
+        """Asks the program itself to do it. False if it can't."""
+        number, kind = PATTERN[how]
+        try:
+            p = it["el"].GetCurrentPattern(number)
+            return p.QueryInterface(getattr(self.m, kind)) if p else None
+        except Exception:
+            return None
+
+    def message_click(self, x, y, button, count):
+        """Old style programs take a click as a message, without a mouse."""
+        from ctypes import byref
+        from ctypes.wintypes import POINT
+        h = w.window_at(x, y)
+        cls = w.class_of(h) + " " + w.class_of(w.root(h))
+        if not h or w.root(h) != self.target or any(d in cls for d in DEAF):
+            return False
+        p = POINT(int(x), int(y))
+        w.user32.ScreenToClient(h, byref(p))
+        at = (p.y & 0xFFFF) << 16 | p.x & 0xFFFF
+        down, up, twice, mk = (0x204, 0x205, 0x206, 2) if button == "right" else (0x201, 0x202, 0x203, 1)
+        before = self.tiny()
+        for msg, k in [(0x200, 0), (down, mk), (up, 0)] + ([(twice, mk), (up, 0)] if count == 2 else []):
+            w.user32.PostMessageW(h, msg, k, at)
+        time.sleep(0.3)
+        return self.differs(before, self.tiny())
+
+    def tiny(self):
+        """A small grey copy of the window, to notice changes."""
+        try:
+            h = self.target
+            a = w.grab(w.rect_of(h)) if h and w.in_view(h) else self.hidden_picture(h) if h else w.grab(tuple(w.screens()[0][k] for k in ("left", "top", "width", "height")))
+            return cv2.resize(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), (240, 150), interpolation=cv2.INTER_AREA)
+        except Exception:
+            return np.zeros((150, 240), np.uint8)
+
+    @staticmethod
+    def differs(a, b):
+        return int((cv2.absdiff(a, b) > 22).sum()) > 5
+
+    def settle(self, least=0.15, most=2.5):
+        """Waits until the window stops changing."""
+        time.sleep(least)
+        end, old = time.time() + most, self.tiny()
+        while time.time() < end and not self.stopped():
+            time.sleep(0.14)
+            new = self.tiny()
+            if not self.differs(old, new):
+                return
+            old = new
+
+    def follow(self, before):
+        """If something new opened, go on in there."""
+        for x in self.windows():
+            if x["hwnd"] not in before and not x["closed"]:
+                self.target = x["hwnd"]
+                return x
+        front = w.user32.GetForegroundWindow()
+        if front and front != self.target and w.pid_of(front) != os.getpid() and self.target and w.user32.IsWindow(self.target) and \
+                w.pid_of(front) == w.pid_of(self.target) and w.text_of(front):
+            self.target = front
+        return None
+
+    # ---- doing ----
+    def in_browser(self):
+        return bool(self.target) and w.app_of(self.target) in BROWSERS
+
+    def click(self, n, button="left", count=1, real=False):
+        """Returns how it was done: "quietly" or "with the mouse"."""
+        it = self.item(n)
+        if not it["enabled"]:
+            raise Refused(f"[{n}] is greyed out")
+        x, y, a, b = self.box(it)
+        x, y = x + min(a / 2, 400), y + b / 2
+        self.cursor.glide(x, y)
+        self.cursor.click(button == "right")
+        can, how = it["can"], []
+        if button == "right":
+            try:
+                if not real and later(lambda: it["el"].QueryInterface(self.m.IUIAutomationElement3).ShowContextMenu(), 1.5) is not None:
+                    return "quietly"
+            except Exception:
+                pass
+        elif not real and it["role"] not in ("text box", "document"):
+            if can["toggle"]:
+                how.append(("toggle", lambda p: p.Toggle()))
+            if can["select"] and count == 1 and not self.in_browser():     # web pages say yes to that and then do nothing
+                how.append(("select", lambda p: p.Select()))
+            if can["press"]:
+                how.append(("press", lambda p: p.Invoke()))
+            if can["expand"]:
+                how.append(("expand", lambda p: p.Collapse() if it["el"].CurrentName is not None and p.CurrentExpandCollapseState == 1 else p.Expand()))
+        for kind, f in how:
+            p = self.use(it, kind)
+            if p:
+                try:
+                    later(lambda: f(p), 1.5)     # a program that opens a dialog answers late, that is fine
+                    return "quietly"
+                except Exception:
+                    continue
+        if it["role"] in ("text box", "document"):
+            try:
+                it["el"].SetFocus()
+            except Exception:
+                pass
+        if self.box(it) and self.message_click(x, y, button, count):
+            return "quietly"
+        self.real_click(x, y, button, count)
+        return "with the mouse"
+
+    def real_click(self, x, y, button="left", count=1):
+        h = w.root(w.window_at(x, y))
+        shell = w.class_of(h) in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "NotifyIconOverflowWindow", "XamlExplorerHostIslandWindow",
+                                  "TopLevelWindowForOverflowXamlIsland") if h else True      # the taskbar and desktop can't come to the front
+        with w.borrow(None if shell else self.target or h, stopped=self.stopped):
+            hit = w.root(w.window_at(x, y))      # never click something that got in between
+            if hit and self.info(hit)["closed"]:
+                raise Refused("that window is off limits")
+            w.click(x, y, button, count)
+
+    def click_at(self, x, y, button="left", count=1):
+        self.cursor.glide(x, y)
+        self.cursor.click(button == "right")
+        if self.target and self.message_click(x, y, button, count):
+            return "quietly"
+        self.real_click(x, y, button, count)
+        return "with the mouse"
+
+    def typing_ok(self, it=None):
+        win = self.info(self.target) if self.target else None
+        if not win:
+            raise Refused("choose a window first")
+        if win["closed"]:
+            raise Refused("that window is off limits")
+        if win["app"] in limits.TERMINALS or (win["title"].lower() == "run" and win["app"] == "explorer"):
+            raise Refused("typing there is not allowed, use the run action for commands")
+        if it and it["secret"]:
+            raise Refused("this must be typed by the user, it is a password")
+        return win
+
+    def type(self, n, text, enter=False):
+        it = self.item(n)
+        win = self.typing_ok(it)
+        x, y, a, b = self.box(it)
+        self.cursor.glide(x + min(a / 2, 120), y + b / 2)
+        self.cursor.mode("type")
+        try:
+            whole = it["role"] == "document"     # a page of writing: add at the cursor, never replace everything
+            if not enter and not whole and it["can"]["value"] and not it["readonly"]:
+                p = self.use(it, "value")
+                if p:
+                    try:
+                        later(lambda: p.SetValue(text), 2)
+                        time.sleep(0.08)
+                        if str(p.CurrentValue or "").strip()[:200] == text.strip()[:200]:
+                            return "quietly"
+                    except Exception:
+                        pass
+            with w.borrow(self.target, stopped=self.stopped):
+                try:
+                    it["el"].SetFocus()
+                    time.sleep(0.05)
+                    if not it["el"].CurrentHasKeyboardFocus:
+                        raise OSError
+                except Exception:
+                    w.click(x + min(a / 2, 120), y + min(b / 2, 60))
+                    time.sleep(0.05)
+                self.no_password()
+                if not whole:
+                    w.press("ctrl+a")
+                    if not text:
+                        w.press("backspace")
+                line = "enter" if whole and win["app"] not in BROWSERS | limits.CHATS else "shift+enter"
+                if len(text) < 8 or not w.paste(text):
+                    w.write(text, line)
+                if enter:
+                    time.sleep(0.06)
+                    w.press("enter")
+            if whole:
+                time.sleep(0.15)
+                now = self.text_in(it["el"])
+                return f"it now contains \"{tidy(now, 200)}\"" if now else "with the keyboard"
+            return "with the keyboard"
+        finally:
+            self.cursor.mode("work")
+
+    def no_password(self):
+        try:
+            secret = self.uia.GetFocusedElement().CurrentIsPassword
+        except Exception:
+            return
+        if secret:
+            raise Refused("this must be typed by the user, it is a password")
+
+    def close(self, n=0):
+        """Closes one window the normal way, so the program can still ask to save."""
+        h = (self.order[n - 1] if 0 < n <= len(getattr(self, "order", [])) else None) if n else self.target
+        if not h or not w.user32.IsWindow(h):
+            raise Refused(f"there is no window w{n}" if n else "choose which window: close N")
+        info = self.info(h)
+        if info["closed"]:
+            raise Refused("that window is off limits")
+        x, y, a, b = w.rect_of(h)
+        self.cursor.glide(x + a - 24, y + 16)
+        self.cursor.click()
+        w.user32.PostMessageW(h, 0x10, 0, 0)
+        end = time.time() + 2.5
+        while time.time() < end and not self.stopped():
+            if not w.user32.IsWindow(h) or not w.user32.IsWindowVisible(h) or w.cloaked(h):
+                self.target = None if self.target == h else self.target
+                return f"closed \"{info['title'][:60]}\""
+            time.sleep(0.05)
+        self.target = h
+        return f"started it, but \"{info['title'][:60]}\" is still open, maybe it asks something"
+
+    def key(self, combo):
+        if combo.lower().replace(" ", "") == "alt+f4":
+            return self.close()
+        codes = w.key_codes(combo)
+        if len(codes) == 1 and codes[0] in w.MEDIA:             # play, pause, louder: works from anywhere
+            w.press(combo)
+            return "quietly"
+        if combo.lower().replace(" ", "") in limits.START:
+            raise Refused("use open X to start something, or start_menu X if it has to be the start menu")
+        if combo.lower().replace(" ", "") in limits.NEVER:
+            raise Refused("that shortcut is not allowed. Use open or run instead")
+        if 0x5B not in codes:
+            self.typing_ok()
+        with w.borrow(None if 0x5B in codes else self.target, keep=combo.lower() in ("alt+tab",), stopped=self.stopped):
+            self.no_password() if len(codes) == 1 and codes[0] >= 0x30 and codes[0] < 0x5B else None
+            w.press(combo)
+        return "with the keyboard"
+
+    def volume(self, text):
+        """0 to 100, mute or unmute. Exactly, not by pressing keys and hoping."""
+        t = text.lower().strip()
+        m = re.search(r"\d+", t)
+        if not m and "mute" not in t:
+            raise Refused("volume needs a number from 0 to 100, or mute or unmute")
+        level = min(100, int(m[0])) if m else None
+        try:
+            import sound
+            now = sound.volume(level, None if "mute" not in t else "un" not in t)
+            return f"the volume is {now[0]} percent" + (" and muted" if now[1] else "")
+        except Exception as e:
+            self.log(f"hands: volume: {e!r}")
+        if level is None:
+            w.press("volumemute")
+            return "pressed the mute key"
+        for _ in range(50):                     # all the way down, then up in steps of 2
+            w.press("volumedown")
+        for _ in range(level // 2):
+            w.press("volumeup")
+        return f"the volume is about {level} percent"
+
+    def scroll(self, way, n=0):
+        """way is -1 for down and 1 for up."""
+        it, x0 = self.items.get(n), w.rect_of(self.target) if self.target else None
+        if not x0:
+            raise Refused("choose a window first")
+        x, y = (it["box"][0] + it["box"][2] / 2, it["box"][1] + it["box"][3] / 2) if it else (x0[0] + x0[2] * 0.55, x0[1] + x0[3] * 0.6)
+        self.cursor.glide(x, y)
+        self.cursor.scroll(-way)
+        before = self.tiny()
+
+        def quiet():
+            """The scrollable part of the window with the biggest area."""
+            c = self.uia.CreateAndCondition(self.uia.CreatePropertyCondition(CAN["scroll"], True), self.uia.CreatePropertyCondition(30058, True))
+            a = self.uia.ElementFromHandle(self.target).FindAllBuildCache(7, c, self.want)
+            best, most = None, 0
+            for i in range(min(a.Length if a else 0, 40)):
+                r = a.GetElement(i).CachedBoundingRectangle
+                inside = it is None or r.left <= x <= r.right and r.top <= y <= r.bottom
+                area = (r.right - r.left) * (r.bottom - r.top)
+                if inside and area > most:
+                    best, most = a.GetElement(i), area
+            if best is None:
+                return False
+            p = best.GetCurrentPattern(10004).QueryInterface(self.m.IUIAutomationScrollPattern)
+            p.Scroll(2, 3 if way < 0 else 0)
+            return True
+        try:
+            if self.uia and later(quiet, 3)[1]:
+                time.sleep(0.25)
+                if self.differs(before, self.tiny()):
+                    return "scrolled"
+        except Exception:
+            pass
+        with w.borrow(self.target, stopped=self.stopped):
+            w.wheel(x, y, way * 6)
+        time.sleep(0.3)
+        return "scrolled" if self.differs(before, self.tiny()) else "nothing moved, this is probably the end"
+
+    def window(self, n):
+        h = self.order[n - 1] if 0 < n <= len(getattr(self, "order", [])) else None
+        if not h or not w.user32.IsWindow(h):
+            raise Refused(f"there is no window w{n}")
+        if self.info(h)["closed"]:
+            raise Refused("that window is off limits")
+        self.target = h
+        if w.user32.IsIconic(h):
+            w.user32.ShowWindowAsync(h, 4)       # show it without taking your keyboard away
+            time.sleep(0.3)
+        x, y, a, b = w.rect_of(h)
+        self.cursor.glide(x + a / 2, y + min(40, b / 2))
+        return self.info(h)["title"]
+
+    def see_screen(self, n):
+        all_ = w.screens()
+        if not 1 <= n <= len(all_):
+            raise Refused(f"there are only {len(all_)} screens")
+        self.screen, self.target = n - 1, None
+        s = all_[n - 1]
+        self.cursor.glide(s["left"] + s["width"] / 2, s["top"] + s["height"] / 2)
+
+    # ---- opening things ----
+    def find_app(self, name):
+        """(name, id) of the start menu entry that fits best."""
+        want = " ".join(re.findall(r"[a-z0-9+#]+", name.lower()))
+        best, score = None, 0.0
+        for title, app in self.menu:
+            have = " ".join(re.findall(r"[a-z0-9+#]+", title.lower()))
+            s = 1.0 if have == want else 0.93 - len(have) / 1000 if want and re.search(rf"\b{re.escape(want)}\b", have) else \
+                difflib.SequenceMatcher(None, want, have).ratio() * 0.95
+            if re.search(r"uninstall|readme|help|website|documentation", have) and not re.search(r"uninstall|help", want):
+                s -= 0.4
+            if s > score:
+                best, score = (title, app), s
+        return best if score >= 0.74 else None
+
+    def plan_open(self, text):
+        """What open would do: (kind, target, question or '')."""
+        t = os.path.expandvars(text.strip().strip("\"'"))
+        d = self.cfg["closed_drives"]
+        if limits.closed(t, d):
+            raise Refused("that place is off limits")
+        if re.match(r"ms-settings:[\w-]*$", t, re.I):
+            return "uri", t, ""
+        path = Path(os.path.expanduser(t))
+        if re.match(r"([a-z]:[\\/]|~|\\\\)", t, re.I):
+            if t.startswith("\\\\"):
+                raise Refused("network places are off limits")
+            if not path.exists():
+                raise Refused(f"{t} does not exist. Use find to look for it")
+            real = str(path.resolve())
+            if limits.closed(real, d):
+                raise Refused("that place is off limits")
+            return "path", real, f"Should I run {path.name}?" if path.is_file() and path.suffix.lower() in limits.PROGRAMS else ""
+        if re.match(r"https?://", t, re.I) or re.match(r"[\w-]+(\.[\w-]+)*\.[a-z]{2,}(:\d+)?([/?#]\S*)?$", t, re.I) and not self.find_app(t):
+            url = t if re.match(r"https?://", t, re.I) else "https://" + t
+            if limits.MONEY.search(url.split("?")[0]):
+                raise Refused("money sites are off limits")
+            return "url", url, ""
+        app = self.find_app(t)
+        if not app and time.time() - self.menu_at > 60:
+            self.list_apps()
+            app = self.find_app(t)
+        if app:
+            if limits.closed(app[0]):
+                raise Refused("that program is off limits")
+            return "app", app, ""
+        home = Path.home()
+        for base in (home / "Desktop", home, home / "Documents", home / "Downloads"):
+            p = base / t
+            if t and "\\" not in t and p.exists():
+                return self.plan_open(str(p))
+        close = difflib.get_close_matches(t.lower(), [a.lower() for a, _ in self.menu], 4, 0.4)
+        raise Refused(f"nothing called \"{t}\" was found" + (f". Similar: {', '.join(close)}" if close else ""))
+
+    def open(self, plan):
+        kind, what, _ = plan
+        before = {x["hwnd"] for x in self.windows()}
+        front = w.user32.GetForegroundWindow()
+        old = w.text_of(front)
+        if kind == "app":
+            subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + what[1]], creationflags=NO_WINDOW)
+        elif kind == "url" and self.cfg.get("browser_exe"):     # the browser that was picked, not the one Windows would take
+            subprocess.Popen([self.cfg["browser_exe"], what], creationflags=NO_WINDOW)
+        else:
+            os.startfile(what)
+        self.arrive(kind, what, before, front, old)
+        if not self.target:
+            return "started it, but no window showed up yet"
+        self.settle(0.3, 5)
+        if self.info(self.target)["closed"]:
+            self.target = None
+            raise Refused("that window is off limits")
+        x, y, a, b = w.rect_of(self.target)
+        self.cursor.glide(x + a / 2, y + min(60, b / 2))
+        return f"opened, the window is \"{tidy(w.text_of(self.target), 60)}\""
+
+    def arrive(self, kind, what, before, front, old):
+        """Waits for the window of something that was just started and works in there from now on."""
+        # A link often opens in a browser that is there already, maybe without any visible change.
+        end = time.time() + (3 if kind == "url" else 12)
+        while time.time() < end and not self.stopped():
+            time.sleep(0.15)
+            new = next((x for x in self.windows() if x["hwnd"] not in before), None)
+            now = w.user32.GetForegroundWindow()
+            if new:
+                self.target = new["hwnd"]
+                break
+            if now and w.pid_of(now) != os.getpid() and (now != front or w.text_of(now) != old) and w.text_of(now) and w.class_of(now) not in (
+                    "Shell_TrayWnd", "Progman", "WorkerW", "ForegroundStaging", "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow"):
+                self.target = now                # an open browser or program came to the front
+                break
+        else:
+            hit = [x for x in self.windows() if kind == "url" and x["app"] in BROWSERS or kind == "app" and (what[0].lower() in x["title"].lower() or x["app"] in what[0].lower().replace(" ", "")) and x["app"]]
+            self.target = hit[0]["hwnd"] if hit else None
+
+    def start_menu(self, text):
+        """Opens the start menu, types the name and presses Enter, like a person would."""
+        if limits.closed(text, self.cfg["closed_drives"]):
+            raise Refused("that is off limits")
+        app = self.find_app(text)
+        if not app or limits.closed(app[0]):
+            raise Refused(f"there is no program called \"{text[:60]}\" in the start menu")
+        before = {x["hwnd"] for x in self.windows()}
+        front = w.user32.GetForegroundWindow()
+        old = w.text_of(front)
+        s = w.screens()[0]
+        self.cursor.glide(s["left"] + s["width"] / 2, s["top"] + s["height"] - 24)
+        self.cursor.click()
+
+        def is_menu():
+            return w.app_of(w.user32.GetForegroundWindow()) in ("startmenuexperiencehost", "searchhost", "searchapp", "searchui", "shellexperiencehost")
+        try:
+            with w.borrow(None, stopped=self.stopped):      # keeps the menu in front until Enter is pressed
+                w.press("win")
+                end = time.time() + 2.5
+                while not is_menu() and time.time() < end:
+                    time.sleep(0.05)
+                now = w.user32.GetForegroundWindow()
+                self.log(f"hands: start menu: {w.app_of(now)}, {w.class_of(now)}")
+                if not is_menu() and now == front:      # else the letters would land in the user's window
+                    raise Refused("the start menu did not open. Use open instead")
+                self.cursor.mode("type")
+                time.sleep(0.25)
+                w.write(app[0])
+                time.sleep(1.1)                 # the search needs a moment to find it
+                if w.user32.GetForegroundWindow() == front:
+                    raise Refused("the start menu closed again. Use open instead")
+                w.press("enter")
+        finally:
+            self.cursor.mode("work")
+        self.arrive("app", app, before, front, old)
+        if not self.target:
+            return "started it, but no window showed up yet"
+        self.settle(0.3, 5)
+        return f"opened with the start menu, the window is \"{tidy(w.text_of(self.target), 60)}\""
+
+    def search(self, text):
+        return self.open(("url", self.cfg["search"] + quote_plus(text), ""))
+
+    # ---- files and commands ----
+    def find(self, text):
+        """Files and folders whose name has these words, the best and newest first."""
+        words = [x for x in re.findall(r"[\w.+#-]+", text.lower())]
+        if not words:
+            raise Refused("find needs a name")
+        home, end, hits, d = Path.home(), time.time() + 6, [], self.cfg["closed_drives"]
+        skip = {"appdata", "node_modules", ".git", "__pycache__", "$recycle.bin", "windows", ".venv", "venv", "site-packages", "library"}
+        spots = [home / "Desktop", home / "Documents", home / "Downloads", home / "Pictures", home / "Videos", home / "Music", home]
+        seen = set()
+        for spot in spots:
+            for folder, dirs, files in os.walk(spot):
+                if folder in seen or time.time() > end or self.stopped():
+                    dirs[:] = []
+                    continue
+                seen.add(folder)
+                dirs[:] = [x for x in dirs if x.lower() not in skip and x[:1] != "." and not limits.closed(x, d)]
+                for name in dirs + files:
+                    fit = sum(x in name.lower() for x in words)
+                    if fit and fit >= len(words) * 0.6 and not limits.closed(name, d):
+                        p = os.path.join(folder, name)
+                        try:
+                            hits.append((fit, os.path.getmtime(p), p))
+                        except OSError:
+                            pass
+        hits.sort(reverse=True)
+        return "\n".join(p for *_, p in dict.fromkeys(hits[:15])) or "nothing found"
+
+    def shell_out(self, cmd, seconds=60):
+        script = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + cmd
+        # The output goes to a file. With a pipe it would wait for programs that the command started, until they are closed.
+        fd, name = tempfile.mkstemp(suffix=".txt")
+        try:
+            with os.fdopen(fd, "wb") as out:
+                p = subprocess.Popen(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.b64encode(script.encode("utf-16-le")).decode()],
+                    stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=str(Path.home()))
+            self.process = p
+            try:
+                p.wait(seconds)
+            except subprocess.TimeoutExpired:
+                self.kill()
+                raise Refused(f"the command took longer than {seconds} seconds, so it was stopped") from None
+            with open(name, "rb") as f:
+                text = f.read(400000).decode("utf-8", "replace")
+            self.failed = p.returncode not in (0, 1) or bool(re.search(r"FullyQualifiedErrorId|CategoryInfo|is not recognized as", text))
+            return text
+        finally:
+            try:
+                os.unlink(name)
+            except OSError:
+                pass                            # a program it started still holds the file
+
+    def kill(self):
+        p = self.process
+        if p and p.poll() is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, creationflags=NO_WINDOW)
+
+    @staticmethod
+    def unwrap(cmd):
+        """The AI likes to write powershell -Command "..." although it already is in PowerShell. That breaks every $ in it."""
+        for _ in range(3):
+            m = re.match(r"""\s*(?:powershell|pwsh)(?:\.exe)?\s+(?:-(?:NoProfile|NonInteractive|NoLogo|(?:ExecutionPolicy|ep|WindowStyle|w)\s+\w+)\s+)*(?:-c(?:ommand)?\s+)?(["'])(.*)\1\s*$""",
+                         cmd, re.I | re.S)
+            if not m:
+                break
+            cmd = m[2].replace("\\$", "$").replace('\\"', '"').replace("`$", "$").replace('`"', '"')
+        m = re.fullmatch(r"""\s*(["'])([A-Za-z]+-[A-Za-z]+\b.*)\1\s*""", cmd, re.S)     # the whole command in quotes would only print it
+        return (m[2] if m and m[1] not in m[2] else cmd).strip()
+
+    def just_open(self, cmd):
+        """The program, if the command only starts one. Then open does it, which is faster and does not need a yes."""
+        m = re.fullmatch(r"""(?:(?:start|start-process|saps|invoke-item|ii|explorer(?:\.exe)?)\s+(?:-filepath\s+)?)?["']?([^"'|;&<>$`]{2,200}?)["']?""", cmd.strip(), re.I)
+        if not m or m[1].lstrip().startswith("-") or re.search(r"\s-\w", m[1]):
+            return None
+        name = re.sub(r"\.exe$", "", m[1].strip(), flags=re.I)
+        name = {"taskmgr": "Task Manager", "calc": "Calculator", "mspaint": "Paint", "notepad": "Notepad", "control": "Control Panel", "cmd": None,
+                "powershell": None, "pwsh": None, "wt": None}.get(name.lower(), name)
+        starts = re.match(r"\s*(start|saps|invoke-item|ii\b|explorer)", cmd, re.I)
+        return name if name and (starts or self.find_app(name)) and not re.match(r"[a-z]+-[a-z]+", name, re.I) else None
+
+    def screenshot(self):
+        """Saves a picture of the screen that is in use, like Windows does."""
+        all_ = w.screens()
+        s = all_[min(self.screen, len(all_) - 1)]
+        if self.target:
+            x, y, a, b = w.rect_of(self.target)
+            s = next((q for q in all_ if q["left"] <= x + a / 2 < q["left"] + q["width"] and q["top"] <= y + b / 2 < q["top"] + q["height"]), s)
+        folder = Path.home() / "Pictures" / "Screenshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / time.strftime("Screenshot %Y-%m-%d %H%M%S.png")
+        ok, png = cv2.imencode(".png", w.grab((s["left"], s["top"], s["width"], s["height"])))
+        path.write_bytes(png.tobytes())
+        return f"saved as {path}"
+
+    def check_command(self, cmd):
+        """'' if it can just run, else the question for the user."""
+        if limits.closed(cmd, self.cfg["closed_drives"]):
+            raise Refused("that place is off limits")
+        if limits.GUARD.search(cmd) or any(x.lower() in cmd.lower() for x in self.cfg.get("own", ())):
+            raise Refused("changing the protection of this PC is not allowed")
+        return "" if limits.harmless(cmd) else f"Should I run this command? {cmd[:600]}"
+
+    def run(self, cmd):
+        out = re.sub(r"\x1b\[[\d;]*m", "", self.shell_out(cmd))
+        if out.lstrip().startswith("#< CLIXML"):
+            out = " ".join(re.findall(r'<S S="Error">(.*?)</S>', out)).replace("_x000D__x000A_", "\n") or out
+        d = self.cfg["closed_drives"]
+        if any(x.lower() + "\\" in out.lower() or re.search(rf"(directory|path)\s*:.*{re.escape(x)}", out, re.I) for x in limits.EXTRA):
+            return "the output was about a place that is off limits"
+        out = "\n".join(x.rstrip() for x in out.splitlines() if x.strip() and not limits.closed(x, d))
+        return out[:2500] + ("\n(and more)" if len(out) > 2500 else "") or "done, it printed nothing"

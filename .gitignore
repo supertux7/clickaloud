@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+/app/config.json
+/app/learned.json
+/app/my_rules.txt
+/app/models/
+/app/engine/
+/app/*-profile/
+/app/*log.txt
+/app/speed-*
+/app/app.lock
+/installer/stage/
+/installer/launcher.res
+*.exe
