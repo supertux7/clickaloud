@@ -1,6 +1,6 @@
 """What the AI can see and do on this PC. Buttons are pressed through Windows itself (UI Automation),
 so your mouse stays where it is. Only programs that ignore that get a real click, and then your mouse is put back."""
-import base64, difflib, os, re, subprocess, sys, tempfile, threading, time
+import base64, difflib, json, os, re, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -10,6 +10,7 @@ import numpy as np
 import limits
 import winapi as w
 
+HERE = Path(__file__).resolve().parent
 NO_WINDOW = 0x08000000
 ROLES = {50000: "button", 50002: "checkbox", 50003: "list box", 50004: "text box", 50005: "link", 50007: "list item", 50011: "menu item",
          50013: "option", 50015: "slider", 50016: "number box", 50019: "tab", 50024: "tree item", 50029: "data item", 50031: "button", 50030: "document",
@@ -70,6 +71,7 @@ class PC:
         self.stopped = lambda: False
         self.uia = self.shell = None
         self.menu, self.menu_at, self.process = [], 0.0, None
+        self.shells = {}                        # the terminals it opened: kind -> (process, window)
 
     def start(self):
         """Call this on the thread that will use it."""
@@ -565,7 +567,7 @@ class PC:
         if win["closed"]:
             raise Refused("that window is off limits")
         if win["app"] in limits.TERMINALS or (win["title"].lower() == "run" and win["app"] == "explorer"):
-            raise Refused("typing there is not allowed, use the run action for commands")
+            raise Refused("typing there is not allowed. Use terminal X, it types X into a terminal the user can see")
         if it and it["secret"]:
             raise Refused("this must be typed by the user, it is a password")
         return win
@@ -859,9 +861,12 @@ class PC:
         try:
             with w.borrow(None, stopped=self.stopped):      # keeps the menu in front until Enter is pressed
                 w.press("win")
-                end = time.time() + 2.5
-                while not is_menu() and time.time() < end:
+                t0, asked = time.time(), False
+                while not is_menu() and time.time() < t0 + 3:
                     time.sleep(0.05)
+                    if time.time() > t0 + 1 and not asked:      # a program that runs as administrator swallows the key
+                        asked = True
+                        w.user32.PostMessageW(w.user32.FindWindowW("Shell_TrayWnd", None), 0x112, 0xF130, 0)
                 now = w.user32.GetForegroundWindow()
                 self.log(f"hands: start menu: {w.app_of(now)}, {w.class_of(now)}")
                 if not is_menu() and now == front:      # else the letters would land in the user's window
@@ -883,6 +888,47 @@ class PC:
 
     def search(self, text):
         return self.open(("url", self.cfg["search"] + quote_plus(text), ""))
+
+    # ---- a terminal the user can see ----
+    def terminal(self, cmd="", kind="powershell", new=False):
+        """Types a command into a terminal window. Uses the one it opened before, if that is still there."""
+        old = self.shells.get(kind)
+        if new or not old or old[0].poll() is not None or not w.user32.IsWindow(old[1]):
+            before = {x["hwnd"] for x in self.windows()}
+            front = w.user32.GetForegroundWindow()
+            p = subprocess.Popen(["cmd.exe"] if kind == "cmd" else ["powershell.exe", "-NoLogo", "-NoProfile"], creationflags=0x10, cwd=str(Path.home()))
+            self.target = None
+            self.arrive("terminal", kind, before, front, w.text_of(front))
+            if not self.target:
+                raise Refused("the terminal did not open")
+            old = self.shells[kind] = (p, self.target)
+        p, self.target = old
+        if w.user32.IsIconic(self.target):
+            w.user32.ShowWindowAsync(self.target, 4)
+        x, y, a, b = w.rect_of(self.target)
+        self.cursor.glide(x + min(a / 2, 260), y + min(b / 2, 120))
+        if not cmd:
+            return "a terminal is open"
+        self.cursor.mode("type")
+        try:
+            r = self.console(p.pid, cmd)
+        finally:
+            self.cursor.mode("work")
+        text = self.clean(r["text"])
+        self.failed = bool(re.search(r"FullyQualifiedErrorId|CategoryInfo|is not recognized as", text))
+        return ("the command FAILED: " if self.failed else "typed it, the terminal shows: ") + (text or "nothing new") + ("" if r["done"] else "\n(it is still running)")
+
+    def console(self, pid, cmd, seconds=10):
+        python = Path(sys.base_prefix) / "python.exe"
+        p = subprocess.Popen([str(python), "-I", "-S", str(HERE / "console.py"), str(pid)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, creationflags=0x8)         # without a console of its own
+        try:
+            out, bad = p.communicate(json.dumps({"text": cmd, "seconds": seconds}).encode(), seconds + 15)
+            return json.loads(out)
+        except (subprocess.TimeoutExpired, ValueError):
+            p.kill()
+            self.log("hands: terminal helper: " + (bad.decode("utf-8", "replace")[-300:] if "bad" in locals() else "no answer"))
+            raise Refused("the terminal did not take the text. Use run instead and tell the user the result") from None
 
     # ---- files and commands ----
     def find(self, text):
@@ -929,7 +975,7 @@ class PC:
                 raise Refused(f"the command took longer than {seconds} seconds, so it was stopped") from None
             with open(name, "rb") as f:
                 text = f.read(400000).decode("utf-8", "replace")
-            self.failed = p.returncode not in (0, 1) or bool(re.search(r"FullyQualifiedErrorId|CategoryInfo|is not recognized as", text))
+            self.failed = bool(re.search(r"FullyQualifiedErrorId|CategoryInfo|is not recognized as", text))       # the exit code says nothing
             return text
         finally:
             try:
@@ -991,8 +1037,12 @@ class PC:
         out = re.sub(r"\x1b\[[\d;]*m", "", self.shell_out(cmd))
         if out.lstrip().startswith("#< CLIXML"):
             out = " ".join(re.findall(r'<S S="Error">(.*?)</S>', out)).replace("_x000D__x000A_", "\n") or out
+        return self.clean(out) or "done, it printed nothing"
+
+    def clean(self, out):
+        """Leaves out what is about places that are off limits."""
         d = self.cfg["closed_drives"]
         if any(x.lower() + "\\" in out.lower() or re.search(rf"(directory|path)\s*:.*{re.escape(x)}", out, re.I) for x in limits.EXTRA):
             return "the output was about a place that is off limits"
         out = "\n".join(x.rstrip() for x in out.splitlines() if x.strip() and not limits.closed(x, d))
-        return out[:2500] + ("\n(and more)" if len(out) > 2500 else "") or "done, it printed nothing"
+        return out[:2500] + ("\n(and more)" if len(out) > 2500 else "")

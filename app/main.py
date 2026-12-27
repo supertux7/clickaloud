@@ -9,7 +9,7 @@ import learned
 import limits
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.9.2 beta"
+VERSION = "0.9.3 beta"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
@@ -201,7 +201,7 @@ class App:
         web, pc = bool(WEB.search(task)), bool(PC.search(task))
         if self.by_hand:
             return "pc"
-        if self.hands and knows.AROUND.search(task):       # it is around the page, so the whole window has to be seen
+        if self.hands and (knows.AROUND.search(task) or limits.SHOWN.search(task)):     # around the page, or in a terminal
             return "pc"
         if not self.hands or web and not pc:
             return "web"

@@ -34,7 +34,7 @@ Settings              browser, history, wake word, your own rules, shortcuts, ca
 
 THE WHOLE PC
 It can also open programs and files, click and type in any window, change settings and run PowerShell commands, like
-"browser, open Discord", "find my newest screenshot" or "how full is my drive". It has its own yellow pointer. Most of the
+"browser, open Discord", "open a terminal and type ipconfig", "find my newest screenshot" or "how full is my drive". It has its own yellow pointer. Most of the
 time your mouse stays where it is. If a program needs a real click, it waits until you pause and puts your mouse back.
 It decides by itself if a task belongs in the browser or somewhere else, and it can do both in one task.
 It asks before it deletes, sends, buys, installs or runs a command that changes something.

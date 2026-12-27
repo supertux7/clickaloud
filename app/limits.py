@@ -26,6 +26,9 @@ CHATS = {"discord", "whatsapp", "telegram", "slack", "teams", "ms-teams", "signa
          "zoom", "steam", "steamwebhelper", "element"}
 TERMINALS = {"cmd", "powershell", "powershell_ise", "pwsh", "windowsterminal", "conhost", "openconsole", "wt", "regedit", "mmc", "diskpart", "wsl", "bash", "mintty",
              "alacritty", "wezterm-gui"}
+# Names people use for a terminal. All of them mean: a terminal the user can see.
+TERMINAL = re.compile(r"^\W*(?:(?:the|a|an|new|my|windows|microsoft)\s+)*(terminal|cmd|command ?(?:prompt|line)|powershell|pwsh|wt|console)(?:\.exe)?(?:\s+(?:window|app))?\W*$", re.I)
+SHOWN = re.compile(r"\b(terminals?|cmd|command ?(?:prompt|line)|powershell|console)\b", re.I)
 PROGRAMS = (".exe", ".bat", ".cmd", ".ps1", ".msi", ".msix", ".appx", ".vbs", ".js", ".jse", ".wsf", ".scr", ".com", ".reg", ".jar", ".py", ".pyw",
             ".lnk", ".hta", ".cpl", ".msc", ".inf", ".url", ".appinstaller", ".sh")
 # In YOLO mode nothing is asked. These are then not done at all, because a mistake would cost money or everything on a disk.

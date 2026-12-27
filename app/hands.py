@@ -6,7 +6,7 @@ import limits
 from talk import Talk, grammar, parse
 
 ACTS = {"open": "t", "start_menu": "t", "search": "t", "click": "n", "double_click": "n", "right_click": "n", "click_at": "t", "type": "nt", "type_enter": "nt", "key": "t",
-        "scroll_down": "n?", "scroll_up": "n?", "window": "w", "close": "w?", "screen": "s", "look": "", "screenshot": "", "find": "t", "run": "t", "volume": "t", "web": "t", "wait": "d?", "ask": "t", "done": "t"}
+        "scroll_down": "n?", "scroll_up": "n?", "window": "w", "close": "w?", "screen": "s", "look": "", "screenshot": "", "find": "t", "run": "t", "terminal": "t", "volume": "t", "web": "t", "wait": "d?", "ask": "t", "done": "t"}
 CHECK = {"type": "object", "additionalProperties": False, "required": ["missing", "finished"],
          "properties": {"missing": {"type": "string"}, "finished": {"type": "boolean"}}}
 RULES = """You control a Windows PC for its user. You get the window as text, sometimes with a picture. Red numbers on the picture match
@@ -34,7 +34,9 @@ look: get a picture of the window, when the text is not enough
 find X: search files and folders by name
 screenshot: save a picture of the screen as a file for the user
 run X: run a PowerShell command. Best for files, settings and system facts. You already are in PowerShell, so never
-write powershell -Command. Never use it to start a program, that is what open is for.
+write powershell -Command. Never use it to start a program, that is what open is for. The user does not see it.
+terminal X: open a terminal window the user can see, type X into it and press Enter. Use this whenever the user wants something in a
+terminal, cmd or PowerShell window, like terminal ipconfig. It uses the same window again for the next X. Only to open one: open terminal
 volume X: set the volume, X is 0 to 100, mute or unmute
 {web}wait N: wait N seconds, only if the user asked for a pause
 ask X: ask the user something only they know
@@ -70,8 +72,10 @@ Rules:
 WEB = "web X: do a whole job on websites, X says what. Always use this for things inside a web page.\n"
 ABOUT = re.compile(r"\b(bookmarks?|icons?|see|look(ing)?|showing|picture|image|photo|colou?r|this|here)\b", re.I)      # worth a picture right away
 QUIET = {"ctrl+a", "ctrl+c", "ctrl+s", "ctrl+x", "ctrl+insert", "home", "end", "ctrl+home", "ctrl+end", "tab"}      # often change nothing you can see
-SIMPLE = {"open", "close", "start_menu", "search", "click", "double_click", "key", "type", "type_enter", "window", "scroll_down", "scroll_up", "screenshot", "volume", "wait"}
+SIMPLE = {"terminal", "open", "close", "start_menu", "search", "click", "double_click", "key", "type", "type_enter", "window", "scroll_down", "scroll_up", "screenshot", "volume", "wait"}
 SCREEN = re.compile(r"\b(screens?|monitors?|desktop)\b", re.I)
+ONCE = {"open", "start_menu", "terminal", "run", "find", "search", "volume", "screenshot", "web"}        # once is enough, if it worked
+AGAIN = re.compile(r"\b(two|three|four|five|six|seven|eight|nine|ten|\d+|twice|times|again|every|each|both|another|more|keep|repeat|until)\b", re.I)
 FRESH = re.compile(r"^\W*(please )?(open|launch|start|search|look up|google|find|run|play)\b", re.I)
 
 
@@ -337,8 +341,12 @@ class Hands:
             if why:
                 raise ValueError(f"{why}, so the user has to do that part himself. Stop with done and tell him")
             return True
+        if question in self.said_no:
+            return False
         ok = self.wait_for("confirm", question, 150) is True
         self.log(f"hands: asked \"{question[:200]}\": {'yes' if ok else 'no'}")
+        if not ok:
+            self.said_no.add(question)
         return ok
 
     def run(self, task):
@@ -346,7 +354,9 @@ class Hands:
         self.tries, self.useless, self.weak, self.banned = collections.Counter(), collections.Counter(), {}, set()
         self.rejected = self.bad = 0
         self.last_press = self.last_key = None
+        self.shell = "powershell"               # which kind of terminal the user wants
         known, self.ways = self.learned.intro(task)
+        self.job_text, self.said_no = task, set()
         self.no_run, self.last_what, self.refused = 0, "", 0
         self.acts = {k: v for k, v in ACTS.items() if k != "web" or self.web}
         old = "".join(f"- \"{t[:120]}\" -> {r[:200]}\n" for t, r in self.before)
@@ -437,6 +447,9 @@ class Hands:
                  f"({t1 - t0:.1f} s look, {time.time() - t1:.1f} s think)")
         self.cursor.mode("work")
         self.smooth, start = True, pc.target
+        did = [a for a in todo if a["do"] != "done"]
+        if did and todo[-1]["do"] == "done" and not AGAIN.search(task) and all(a["do"] in ONCE and self.describe(a) in self.trace for a in did):
+            return self.finish(task, todo[-1]["text"])      # it only wants to do again what already worked
         for i, a in enumerate(todo):
             self.check()
             if a["do"] == "done":
@@ -464,6 +477,11 @@ class Hands:
             self.note(f"REFUSED {what[:160]}: it did not help before. Use a completely different way")
             self.want_picture = True
             self.refused += 1
+            return False
+        if do in ONCE and self.trace.count(what) >= (10 if AGAIN.search(self.job_text) else 1):
+            self.smooth = False
+            self.refused += 1
+            self.note(f"REFUSED {what[:160]}: you already did exactly this and it worked. If the task is fulfilled, write done now")
             return False
         try:
             go_on, result = self.do(a, win, scene)
@@ -523,6 +541,29 @@ class Hands:
             return False, f"the user answered: {answer}" if answer else "the user did not answer, decide yourself or stop with done"
         if do == "find":
             return False, pc.find(text)
+        if do == "start_menu" and re.search(r"start ?menu|windows key", self.job_text, re.I) is None and limits.TERMINAL.match(text):
+            do = "open"
+        wants = limits.SHOWN.search(self.job_text)     # the user wants to see it happen in a terminal
+        if do == "run" and wants and not pc.just_open(text):
+            do = "terminal"
+        m = re.match(r"\s*(cmd|powershell|pwsh)(?:\.exe)?\s+(?:/k|-noexit(?:\s+-c(?:ommand)?)?)\s+(.+)$", text, re.I | re.S) if do in ("run", "open") else None
+        name = limits.TERMINAL.match(text) if do in ("run", "open") else None
+        if do == "terminal" or name or m:
+            kind = "cmd" if (m or name) and re.match(r"cmd|command", (m or name)[1], re.I) else self.shell
+            if not name and not m and wants and wants[1].lower().startswith(("cmd", "command")) and not re.search(r"\b[a-z]+-[a-z]+\b|\$", text, re.I):
+                kind = "cmd"
+            self.shell = kind
+            cmd = (pc.unwrap(m[2]) if m else "" if name or limits.TERMINAL.match(text) else pc.unwrap(text)).strip("\"" if m else "")
+            cmd = cmd[1:-1] if len(cmd) > 2 and cmd[0] == cmd[-1] == '"' and '"' not in cmd[1:-1] else cmd
+            if cmd:
+                if limits.SECRET.search(cmd):
+                    raise ValueError("that looks like a secret, it must be typed by the user")
+                if not self.allowed(pc.check_command(cmd)):
+                    return False, "the user said no. Do not try this again another way"
+            out = pc.terminal(cmd.replace("\\n", "\n") if "\\n" in cmd and ":\\" not in cmd else cmd, kind,
+                              not cmd and self.last_what in self.trace)         # "open three terminals"
+            self.smooth = self.smooth and not (cmd and pc.failed)
+            return True, out
         if do == "run":
             text = pc.unwrap(text)
             if not text:

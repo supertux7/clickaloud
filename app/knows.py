@@ -66,7 +66,7 @@ TIPS = [
     (r"spotify", "Spotify: ctrl+k searches. double_click on a song plays it. The green round button plays a whole playlist or album."),
     (r"steam", "Steam: Store, Library and Community are tabs at the top of the Steam window. Installed games are under Library, on the left. The big Play button starts one."),
     (r"roblox", "Roblox Studio: Explorer shows the parts of the game, Properties is below it, Play is at the top, Output shows errors."),
-    (r"terminal|command prompt|powershell", "Do not type in terminal windows. The run action does the same and gives you the output."),
+    (r"terminal|command prompt|powershell", "If the user wants to see a terminal, use terminal X. It opens one and types X into it. For a fact you need yourself, use run."),
 ]
 TIPS = [(re.compile(p, re.I), t) for p, t in TIPS]
 # belongs to the browser window, but is not part of the web page
