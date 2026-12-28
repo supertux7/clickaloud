@@ -128,6 +128,7 @@ class Hands:
         self.waiting, self.answered, self.answer = None, threading.Event(), None
         self.wake, self.pc = threading.Event(), None
         self.web_open = None                    # opens an address in the browser that belongs to the app, if there is one
+        self.history = []                       # how to take the last tasks back
         self.last_open, self.half, self.meanwhile, self.spoken = None, "", [], False
         self.running, self.talk, self.last_result = True, None, None
         self.thread, self.owner, self.jobs, self.calls, self.menu = None, None, None, queue.Queue(), []
@@ -229,9 +230,10 @@ class Hands:
         steps = instant.read(task)
         if not steps:
             return None
-        self.half = ""
+        self.half, self.trace = "", []
 
         def go(pc):
+            pc.undos = []
             pc.use_browser(self.which_browser(task))
             t0 = time.time()
             said = instant.run(self, pc, steps)
@@ -243,9 +245,49 @@ class Hands:
         finally:
             self.cursor.mode("")
             self.unseen(False)
+        self.keep_undo(task, list(self.trace) if said else None)
         if said:
             self.meanwhile = (self.meanwhile + [f"\"{task[:100]}\" -> {said[:120]}"])[-5:]
         return said
+
+    def keep_undo(self, task, steps):
+        """Remembers how to take this task back. steps: what else it did, that only the AI can take back. None: it goes on, so not yet."""
+        undos = getattr(self.pc, "undos", []) if self.pc else []
+        if steps is not None and (undos or steps):
+            self.history = (self.history + [(task, undos, steps)])[-8:]
+            if self.pc:
+                self.pc.undos = []
+
+    def undo(self):
+        """Takes the last task back. Returns (what to say, None) or (None, a task for the AI)."""
+        if not self.history:
+            return "There is nothing to undo.", None
+        task, undos, steps = self.history.pop()
+        by_ai = f"Undo what you did for the task \"{task[:200]}\". You did this, take back only that: {'; '.join(steps)[:900]}"
+        if steps:
+            return None, by_ai
+
+        def go(pc):
+            said = []
+            for what, back in reversed(undos):
+                self.check()
+                back()
+                said.append(what)
+            pc.undos = []
+            return said
+        self.unseen(True)
+        try:
+            said = list(dict.fromkeys(self.quick(go) or []))
+        except Stop:
+            return None, None
+        except Exception as e:
+            self.log(f"hands: undo: {e!r}")
+            return None, f"Undo what you did for the task \"{task[:200]}\", if that is still possible. The quick way failed: {str(e)[:150]}"
+        finally:
+            self.cursor.mode("")
+            self.unseen(False)
+        text = ", ".join(said)
+        return (text[:1].upper() + text[1:] + "." if text else None), None
 
     def opened(self, plan, pc):
         """Remembers what was opened last, for "close it"."""
@@ -279,6 +321,9 @@ class Hands:
         self.log(f"hands: {'stopped' if result is None else 'finished'} after {took:.0f} s, {self.count} looks, {took / max(1, self.count):.1f} s per look: {result}")
         self.cursor.mode("")
         self.last_result = result
+        # what the AI did itself, like clicks and commands that changed something
+        self.keep_undo(task, [x for x in getattr(self, "trace", []) if re.match(r"click|double|right|key|type_enter|run|terminal|web|video", x)
+                              and not (x.startswith(("run", "terminal")) and limits.harmless(re.sub(r'^\w+ "|"$', "", x)))])
         if result:
             self.before = (self.before + [(task, result)])[-3:]
         return result
@@ -422,6 +467,8 @@ class Hands:
         self.no_use, self.fresh_page = None, False      # what did nothing, and whether a page was just opened
         self.last_press = self.last_key = None
         self.shell = "powershell"               # which kind of terminal the user wants
+        if not self.half:
+            pc.undos = []
         known, self.ways = self.learned.intro(task)
         self.job_text, self.said_no = task, set()
         self.no_run, self.last_what, self.refused = 0, "", 0

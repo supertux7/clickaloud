@@ -3,8 +3,10 @@ Unicode true
 !include LogicLib.nsh
 !include x64.nsh
 !include nsDialogs.nsh
+!include FileFunc.nsh
+!include Sections.nsh
 !define NAME "Clickaloud"
-!define VERSION "1.0.0 beta 1"
+!define VERSION "1.0.0 beta 2"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clickaloud"
 Name "${NAME}"
 OutFile "${OUT}"
@@ -12,7 +14,7 @@ RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Clickaloud"
 SetCompressor /SOLID lzma
 BrandingText "${NAME} ${VERSION}"
-VIProductVersion "1.0.0.1"
+VIProductVersion "1.0.0.2"
 VIAddVersionKey ProductName "${NAME}"
 VIAddVersionKey FileDescription "${NAME} Setup"
 VIAddVersionKey FileVersion "${VERSION}"
@@ -45,6 +47,7 @@ Page custom ChooseAI ChooseAIDone
 !insertmacro MUI_LANGUAGE "English"
 
 Var Shell
+Var Update
 Var Big
 Var Small
 Var Place
@@ -78,19 +81,6 @@ Var Folder
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${FILE}"
 !macroend
 
-Function .onInit
-  ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "Clickaloud needs 64-bit Windows."
-    Abort
-  ${EndIf}
-  ; earlier versions had other names. Their folder holds the AI files, so it stays in use.
-  ${If} ${FileExists} "$LOCALAPPDATA\SayClick\gui.py"
-    StrCpy $INSTDIR "$LOCALAPPDATA\SayClick"
-  ${EndIf}
-  ${If} ${FileExists} "$LOCALAPPDATA\VoiceBrowser\gui.py"
-    StrCpy $INSTDIR "$LOCALAPPDATA\VoiceBrowser"
-  ${EndIf}
-FunctionEnd
 
 Function ChooseAIDone
   ${NSD_GetText} $Place $Folder
@@ -199,6 +189,33 @@ Section /o "Start it with Windows" auto
   CreateShortCut "$SMSTARTUP\Clickaloud.lnk" "$INSTDIR\Clickaloud.exe" "--hidden" "$INSTDIR\Clickaloud.exe" 0
 SectionEnd
 
+Section "-open again"
+  ${If} $Update == 1                    ; the app started this Setup to update itself
+    Exec '"$INSTDIR\Clickaloud.exe"'
+  ${EndIf}
+SectionEnd
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP "Clickaloud needs 64-bit Windows."
+    Abort
+  ${EndIf}
+  ; earlier versions had other names. Their folder holds the AI files, so it stays in use.
+  ${If} ${FileExists} "$LOCALAPPDATA\SayClick\gui.py"
+    StrCpy $INSTDIR "$LOCALAPPDATA\SayClick"
+  ${EndIf}
+  ${If} ${FileExists} "$LOCALAPPDATA\VoiceBrowser\gui.py"
+    StrCpy $INSTDIR "$LOCALAPPDATA\VoiceBrowser"
+  ${EndIf}
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Update 1
+    !insertmacro UnselectSection ${desktop}         ; somebody may have deleted that shortcut on purpose
+  ${EndIf}
+FunctionEnd
+
 Section "Uninstall"
   ${IfNot} ${FileExists} "$INSTDIR\gui.py"
     MessageBox MB_ICONSTOP "This does not look like the folder of Clickaloud, so nothing was removed."
@@ -223,6 +240,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\runtime"
   RMDir /r "$INSTDIR\tools"
   RMDir /r "$INSTDIR\look"
+  RMDir /r "$INSTDIR\update"
   RMDir /r "$INSTDIR\__pycache__"
   Delete "$INSTDIR\*.py"
   Delete "$INSTDIR\practice.html"

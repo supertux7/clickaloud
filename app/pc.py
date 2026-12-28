@@ -73,6 +73,7 @@ class PC:
         self.uia = self.shell = None
         self.menu, self.menu_at, self.process = [], 0.0, None
         self.browser = ""                       # the one the user wants for this task
+        self.undos = []                         # [(what it did, how to take it back)] of the task that is running
         self.shells = {}                        # the terminals it opened: kind -> (process, window)
 
     def start(self):
@@ -110,6 +111,37 @@ class PC:
         self.items = {}
         return (f"hands ready: buttons {'yes' if self.uia else 'NO'}, {len(w.screens())} screens, {n} things in the front window in {t1 - t0:.2f} s, "
                 f"picture {'ok' if photo else 'FAILED'} in {time.time() - t1:.2f} s, pointer {'yes' if getattr(self.cursor, 'on', False) else 'NO'}")
+
+    # ---- taking things back ----
+    def can_undo(self, what, back):
+        self.undos.append((what, back))
+
+    def shortcut_in(self, h, combo, times=1):
+        """Presses keys in that window again, if it is still there."""
+        if not w.user32.IsWindow(h):
+            raise Refused("that window is gone")
+        self.target = h
+        for _ in range(times):
+            self.key(combo)
+            time.sleep(0.2)
+
+    def restore(self, paths):
+        """Gets files back out of the recycle bin, to where they were."""
+        import comtypes.client as cc
+        left = {os.path.normcase(os.path.abspath(p)) for p in paths}
+        bin_ = cc.CreateObject("Shell.Application", dynamic=True).NameSpace(10)
+        items = bin_.Items()
+        for x in [items.Item(i) for i in range(min(items.Count, 3000))]:
+            place = os.path.normcase(os.path.join(str(x.ExtendedProperty("System.Recycle.DeletedFrom") or ""), os.path.basename(str(x.Name))))
+            hit = next((p for p in left if p == place or os.path.splitext(p)[0] == place), None)       # Windows may hide the ending
+            if hit:
+                x.InvokeVerb("undelete")
+                left.discard(hit)
+        end = time.time() + 3
+        while time.time() < end and not all(os.path.lexists(p) for p in paths):
+            time.sleep(0.1)
+        if not all(os.path.lexists(p) for p in paths):
+            raise Refused("not everything came back, look in the recycle bin")
 
     # ---- windows ----
     def list_apps(self):
@@ -583,6 +615,12 @@ class PC:
         return win
 
     def type(self, n, text, enter=False):
+        how, h = self.type_in(n, text, enter), self.target
+        if not enter:
+            self.can_undo("took the text back", lambda: self.shortcut_in(h, "ctrl+z"))
+        return how
+
+    def type_in(self, n, text, enter):
         it = self.item(n)
         win = self.typing_ok(it)
         x, y, a, b = self.box(it)
@@ -656,6 +694,7 @@ class PC:
         info = self.info(h)
         if info["closed"]:
             raise Refused("that window is off limits")
+        path, folder = w.path_of(h), self.folders().get(h, "").strip() if w.class_of(h) == "CabinetWClass" else ""
         x, y, a, b = w.rect_of(h)
         self.cursor.glide(x + a - 24, y + 16)
         self.cursor.click()
@@ -664,6 +703,8 @@ class PC:
         while time.time() < end and not self.stopped():
             if not w.user32.IsWindow(h) or not w.user32.IsWindowVisible(h) or w.cloaked(h):
                 self.target = None if self.target == h else self.target
+                if folder or path:              # what was not saved in there does not come back
+                    self.can_undo(f"opened {info['app'] or 'it'} again", lambda: os.startfile(folder if os.path.isdir(folder) else path))
                 return f"closed \"{info['title'][:60]}\""
             time.sleep(0.05)
         self.target = h
@@ -700,7 +741,9 @@ class PC:
         level = min(100, int(m[0])) if m else None
         try:
             import sound
+            was = sound.volume()
             now = sound.volume(level, None if "mute" not in t else "un" not in t)
+            self.can_undo(f"the volume is {was[0]} percent again", lambda: sound.volume(*was))
             return f"the volume is {now[0]} percent" + (" and muted" if now[1] else "")
         except Exception as e:
             self.log(f"hands: volume: {e!r}")
@@ -920,7 +963,9 @@ class PC:
             if not self.in_browser():
                 raise Refused("there is no browser window")
             title = re.sub(r"\s[-\u2014]\s[^-\u2014]*$", "", w.text_of(self.target))
+            h = self.target
             self.key("ctrl+w")
+            self.can_undo("the tab is back", lambda: self.shortcut_in(h, "ctrl+shift+t"))
             return f"closed the tab \"{tidy(title, 60)}\""
         gone = []
         for _ in range(20 if every else 1):
@@ -942,6 +987,7 @@ class PC:
                 self.key("ctrl+w")
                 time.sleep(0.2)
             gone.append(tab[2][:50])
+            self.can_undo("the tab is back", lambda h=self.target: self.shortcut_in(h, "ctrl+shift+t"))
         return f"closed the tab \"{gone[0]}\"" if len(gone) == 1 else f"closed {len(gone)} tabs"
 
     def press_part(self, part):
@@ -1022,7 +1068,9 @@ class PC:
             raise Refused("choose a window first")
         if self.info(h)["closed"]:
             raise Refused("that window is off limits")
+        was = 6 if w.user32.IsIconic(h) else 3 if w.user32.IsZoomed(h) else 9
         w.user32.ShowWindowAsync(h, {"maximize": 3, "minimize": 6, "restore": 9}[how])
+        self.can_undo("the window is as before", lambda: w.user32.ShowWindowAsync(h, was))
         time.sleep(0.25)
         return {"maximize": "the window is maximized", "minimize": "the window is minimized", "restore": "the window has its normal size"}[how]
 
@@ -1056,6 +1104,7 @@ class PC:
                     w.write(text, "enter" if x["app"] not in BROWSERS | limits.CHATS else "shift+enter")
         finally:
             self.cursor.mode("")
+        self.can_undo("took the text back", lambda h=self.target: self.shortcut_in(h, "ctrl+z"))
         return "typed it"
 
     def untype(self, count):
@@ -1183,6 +1232,17 @@ class PC:
             raise Refused("that window is off limits")
         x, y, a, b = w.rect_of(self.target)
         self.cursor.glide(x + a / 2, y + min(60, b / 2))
+        h, title = self.target, w.text_of(self.target)
+
+        def shut():
+            if h not in before:
+                self.close_window(h)
+            elif kind == "url" and w.user32.IsWindow(h):
+                self.target = h
+                self.close_tab("" if w.text_of(h) == title else re.split(r"\s[-\u2014]\s", title)[0])
+            else:
+                raise Refused("it was open before already")
+        self.can_undo(f"closed \"{tidy(title, 40)}\"", shut)
         return f"opened, the window is \"{tidy(w.text_of(self.target), 60)}\""
 
     def arrive(self, kind, what, before, front, old):
@@ -1313,6 +1373,7 @@ class PC:
         left = [p for p in paths if os.path.lexists(p)]
         if left:
             raise Refused(f"Windows did not delete {Path(left[0]).name}, it is probably in use")
+        self.can_undo("it is back from the recycle bin", lambda: self.restore(paths))
         return "moved to the recycle bin"
 
     def search(self, text):

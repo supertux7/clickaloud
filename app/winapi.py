@@ -71,7 +71,7 @@ for name, result, *args in (
         ("DispatchMessageW", LRESULT, t.LPVOID), ("SetWindowDisplayAffinity", t.BOOL, t.HWND, t.DWORD),
         ("EnumWindows", t.BOOL, ENUMPROC, t.LPARAM), ("EnumDisplayMonitors", t.BOOL, t.HDC, P(t.RECT), MONITORPROC, t.LPARAM),
         ("GetMonitorInfoW", t.BOOL, t.HMONITOR, P(MONITORINFO)), ("MonitorFromPoint", t.HMONITOR, t.POINT, t.DWORD),
-        ("IsWindowVisible", t.BOOL, t.HWND), ("IsWindow", t.BOOL, t.HWND), ("IsIconic", t.BOOL, t.HWND), ("IsWindowEnabled", t.BOOL, t.HWND),
+        ("IsWindowVisible", t.BOOL, t.HWND), ("IsWindow", t.BOOL, t.HWND), ("IsIconic", t.BOOL, t.HWND), ("IsZoomed", t.BOOL, t.HWND), ("IsWindowEnabled", t.BOOL, t.HWND),
         ("GetWindowTextW", INT, t.HWND, t.LPWSTR, INT), ("GetClassNameW", INT, t.HWND, t.LPWSTR, INT), ("GetWindowRect", t.BOOL, t.HWND, P(t.RECT)),
         ("GetWindowThreadProcessId", t.DWORD, t.HWND, P(t.DWORD)), ("GetAncestor", t.HWND, t.HWND, t.UINT), ("GetWindow", t.HWND, t.HWND, t.UINT),
         ("GetLastActivePopup", t.HWND, t.HWND), ("GetForegroundWindow", t.HWND), ("SetForegroundWindow", t.BOOL, t.HWND),
@@ -243,6 +243,15 @@ def app_of(hwnd):
             names.clear()
         names[pid] = b.value.rsplit("\\", 1)[-1].rsplit(".", 1)[0].lower()
     return names[pid]
+
+
+def path_of(hwnd):
+    """The whole path of the program that owns this window."""
+    h, b, n = kernel32.OpenProcess(0x1000, False, pid_of(hwnd)), ctypes.create_unicode_buffer(600), t.DWORD(600)
+    if h:
+        kernel32.QueryFullProcessImageNameW(h, 0, b, ctypes.byref(n))
+        kernel32.CloseHandle(h)
+    return b.value
 
 
 def cloaked(hwnd):

@@ -17,6 +17,7 @@ import engine
 import keys
 import main
 import storage
+import update
 import metro
 import parts as P
 from parts import (Bar, Choice, IconButton, KeyBox, Logo, Swatch, Switch, Words, app_icon, button, clear, column, font, load_fonts, row, say,
@@ -305,6 +306,7 @@ class Window(QWidget):
         self.app = self.speech = self.ears = self.stream = self.sd = self.voice = self.work = self.asking = None
         self.muted = self.busy = self.ready = self.talking = False
         self.pace, self.name, self.trouble = "", "brave", ""
+        self.open_ears, self.offered, self.update_note = False, "", None
         self.picked, self.start_get, self.getting = threading.Event(), threading.Event(), None
         self.engine = cfg["engine"] = engine.Engine(cfg)
         self.setObjectName("root")
@@ -694,6 +696,16 @@ class Window(QWidget):
             self.new_chat()
         elif kind == "talking":
             self.talking = bool(text)
+        elif kind == "open ears":
+            self.open_ears = bool(text)
+        elif kind == "update":
+            self.offer_update(text)
+        elif kind == "update note":
+            try:
+                if self.update_note and self.pages.currentWidget() is self.settings:
+                    self.update_note.setText(text)
+            except RuntimeError:                # the settings were closed and opened again
+                pass
         elif kind == "engine":
             self.trouble = text
         elif kind == "get":
@@ -748,6 +760,64 @@ class Window(QWidget):
                 self.work.deleteLater()
             self.work = None
 
+    # ---- new versions ----
+    def look_for_updates(self, by_hand=False):
+        """On its own thread. Looks a minute after the start and twice a day, and downloads what is new. It is only put in when the user says so."""
+        def work():
+            if not by_hand:
+                time.sleep(60)
+            while not engine.QUIT.is_set():
+                if self.cfg["updates"] or by_hand:
+                    try:
+                        new = update.newest(main.VERSION)
+                        if new and (by_hand or new["version"] != self.offered):
+                            self.show_it("update note", f"Getting version {new['version']}...")
+                            new["path"] = str(update.get(new, main.HERE / "update"))
+                            self.offered = new["version"]
+                            self.show_it("update", new)
+                            self.show_it("update note", f"Version {new['version']} is ready, look in the chat.")
+                        elif not new:
+                            self.show_it("update note", "You have the newest version.")
+                    except (OSError, ValueError, KeyError, engine.Problem) as e:
+                        log(f"updates: {e!r}"[:300])
+                        self.show_it("update note", "GitHub could not be reached. Try again later.")
+                if by_hand:
+                    return
+                for _ in range(12 * 360):
+                    if engine.QUIT.is_set():
+                        return
+                    time.sleep(10)
+        threading.Thread(target=work, daemon=True).start()
+
+    def offer_update(self, new):
+        f = QFrame()
+        f.setObjectName("ask")
+        v = column(f, (16, 14, 16, 14), 11)
+        v.addWidget(Words(f"Version {new['version']} is ready.", 15, "Medium", P.TEXT if P.METRO else "#FFE9A0"))
+        note = Words("I close for about a minute and come back by myself. Your settings and the AI files stay.", 13, color=P.DIM if P.METRO else "#C9BD8D")
+        v.addWidget(note)
+        h = row()
+
+        def go():
+            if self.busy:
+                note.setText("I'm still working on something. Press it again when that is done.")
+                return
+            try:
+                update.install(new["path"])
+            except OSError as e:
+                note.setText(f"Setup did not start: {e}"[:200])
+                return
+            note.setText("Updating...")
+            QTimer.singleShot(600, self.close)
+        h.addWidget(button("Update now", go, "main"))
+        h.addWidget(button("Later", lambda: (f.hide(), f.deleteLater()), ""))
+        h.addStretch(1)
+        v.addLayout(h)
+        self.middle.setCurrentWidget(self.chat)
+        self.chat.add(f)
+        self.lift()
+        self.tell("Clickaloud", f"Version {new['version']} is ready.")
+
     def ask(self, kind, text):
         f = QFrame()
         f.setObjectName("ask")
@@ -798,7 +868,7 @@ class Window(QWidget):
         elif not self.ready:
             text, mode = "Getting ready", "think"
         elif hears:
-            text, mode = f"Listening for \"{self.cfg['wake']}\"", "listen"
+            text, mode = "Listening, just talk" if self.open_ears else f"Listening for \"{self.cfg['wake']}\"", "listen"
         else:
             text, mode = "Microphone is off" if self.stream else "Ready", "rest"
         self.status.setText(say(text))
@@ -1281,6 +1351,13 @@ class Window(QWidget):
         no.setPlainText(self.cfg["closed"])
         no.textChanged.connect(lambda: self.save(closed=no.toPlainText()))
         g.addWidget(no)
+        self.update_note = line(g, "Automatic updates", f"This is version {main.VERSION}. It looks for new ones by itself and asks before it puts one in.",
+                                switch("updates", "Automatic updates"))
+        h = row()
+        h.addWidget(button("Look for updates now", lambda: (self.update_note.setText("Looking..."), self.look_for_updates(True)), "", 13))
+        h.addStretch(1)
+        g.addLayout(h)
+        g.addSpacing(8)
         n = self.app.learned if self.app else None
         line(g, "What it learned", f"{n.count()} things: ways that worked, facts and lessons from mistakes. It gets faster with them." if n else "Nothing yet.",
              button("Open", lambda: os.startfile(main.HERE / "learned.json") if os.name == "nt" and (main.HERE / "learned.json").exists() else None, "", 13))
@@ -1324,6 +1401,8 @@ class Window(QWidget):
 
         wake.editingFinished.connect(new_wake)
         about_wake = line(g, "Wake word", "Type any word you like. Say it first, then what you want.", wake)
+        line(g, "Keep listening after an answer", "For 15 seconds you can go on without the wake word. It may then react to other people or the TV. "
+             "For longer say \"let's talk\", and \"that's all\" at the end.", switch("converse", "Keep listening after an answer"))
         h = row(margins=(0, 11, 0, 11), gap=14)
         w = column(gap=2)
         w.addWidget(Words("Teach it your voice", 14, "Medium"))
@@ -1342,6 +1421,13 @@ class Window(QWidget):
         self.rules = paper(g, "my_rules.txt", "Always press Skip on a YouTube video")
         line(g, "Between tasks too", "When a button from a rule shows up in the tab it used last, it looks and presses it. "
              "Never one that buys, sends or deletes. In your open browser this needs \"Join the open pages directly\".", switch("watch", "Between tasks too"))
+
+        g = group("Your shortcuts")
+        g.setContentsMargins(18, 14, 16, 14)
+        g.addWidget(Words("One per line: a name, a colon, then what to do. Say the name and it does all of it. Or say \"make a shortcut called gaming mode that "
+                          "opens Steam and Discord\".", 12, color=P.DIM))
+        g.addSpacing(8)
+        paper(g, "my_shortcuts.txt", "gaming mode: open Steam, open Discord, volume 40")
 
         g = group("About you")
         g.setContentsMargins(18, 14, 16, 14)
@@ -1583,6 +1669,7 @@ class Window(QWidget):
 
             self.app = main.App(self.cfg, make, self.speak, self.show_it)
             threading.Thread(target=self.app.loop, daemon=True).start()
+            self.look_for_updates()
         except ValueError as e:
             self.show_it("engine", "Can't start")
             self.show_it("error", str(e))

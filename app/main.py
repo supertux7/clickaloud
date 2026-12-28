@@ -10,9 +10,9 @@ import learned
 import limits
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0 beta 1"
+VERSION = "1.0.0 beta 2"
 DEFAULTS = {"context": 16384, "max_steps": 300,
-            "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
+            "converse": False, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
             "models": "", "keys": {},
             "whole_pc": True, "closed": "", "every_picture": False,
@@ -24,6 +24,7 @@ PC = re.compile(r"\b(files?|folders?|desktop|downloads?|documents|windows|progra
                 r"maximi[sz]e|minimi[sz]e|full ?screen|extensions?|address bar|the window|this window|mouse|keyboard|clipboard)\b", re.I)
 ROUTE = {"type": "object", "additionalProperties": False, "required": ["where"], "properties": {"where": {"type": "string", "enum": ["web", "pc"]}}}
 YES = {"yes", "yeah", "yep", "yup", "sure", "okay", "ok", "confirm", "correct", "absolutely", "always"}
+UNDO = instant.UNDO
 PRACTICE = object()                             # the built-in test page
 NO = {"no", "nope", "nah", "stop", "cancel", "don't", "dont", "wait", "not", "never", "abort", "quit"}
 QUICK = [(r"(go )?back", "back"), (r"scroll (down|up)( a (bit|little))?|page (down|up)", "scroll"),
@@ -96,6 +97,27 @@ REMEMBER = re.compile(r"\W*(?:(?:please|can you|could you|hey|ok|okay)\s+)*(?:re
 FORGET = re.compile(r"\W*(?:please\s+)?forget\s+(?:about\s+)?(?:that\s+)?(.*)", re.I | re.S)
 
 
+TALK = re.compile(r"(?:let's|lets|let us|i want to) (?:just )?(?:talk|chat|have a conversation)|(?:start|begin|turn on) (?:a |the )?conversation(?: mode)?|conversation mode(?: on)?|keep listening|stay with me")
+END_TALK = re.compile(r"(?:that's|that is|that will be|that'll be) (?:all|it|everything)(?: for now)?|(?:stop|end|turn off|exit) (?:the )?(?:conversation|listening|talking)(?: mode)?|conversation mode off|"
+                      r"good ?bye|bye(?: bye)?|never ?mind|we're done|i'm done|thanks that's all|thank you that's all")
+NOTHING = re.compile(r"(?:(?:thanks|thank you|thx|cool|nice|great|good|okay|ok|yeah|yes|no|yep|mhm|hmm?|um|uh|oh|wow|lol|haha|alright|right|perfect|awesome|good job|very much|so|a lot) ?)+")
+MAKE = [re.compile(r"\W*(?:please\s+)?(?:make|create|add|save)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?(?:shortcut|routine|command)\s+(?:called\s+|named\s+)[\"']?(.{2,40}?)[\"']?\s*(?:,\s*)?(?:that|which|to|and it should|:)\s+(.{4,300})", re.I | re.S),
+        re.compile(r"\W*(?:when|whenever|if)\s+i\s+say\s+[\"']?(.{2,40}?)[\"']?\s*(?:,\s*(?:then\s+)?|\s+then\s+|\s+you should\s+)(.{4,300})", re.I | re.S)]
+FORMS = {"opens": "open", "closes": "close", "sets": "set", "plays": "play", "turns": "turn", "starts": "start", "launches": "launch", "goes": "go", "mutes": "mute", "searches": "search",
+         "pauses": "pause", "maximizes": "maximize", "minimizes": "minimize", "shows": "show", "takes": "take", "makes": "make"}
+
+
+def shortcuts():
+    """The user's own commands: {"gaming mode": "open Steam, open Discord, volume 40"}."""
+    out = {}
+    for line in notes("my_shortcuts.txt", 6000).splitlines():
+        name, _, steps = line.partition(":")
+        name = instant.clean(name)
+        if name and steps.strip() and len(name) <= 40:
+            out[name] = steps.strip()
+    return out
+
+
 def is_stop(text):
     w = plain(text)
     return len(w) <= 4 and bool(set(w) & {"stop", "cancel", "abort"}) and not set(w) & {"don't", "dont", "not"}
@@ -128,6 +150,7 @@ class App:
         self.running, self.browser, self.reopen = True, None, False
         self.teaching = None                    # a list while the user practices the wake word
         self.next_watch, self.paused, self.went = 0.0, False, 0.0
+        self.talk_until, self.talking = 0.0, False      # until when no wake word is needed, and if that is a whole conversation
         self.dictating, self.chunks, self.last_task, self.spoken = False, [], None, False
         self.unread = True                      # the AI has not read its instructions yet
         self.number, self.stopped_at = 0, 0     # which task is running, and up to which one everything was stopped
@@ -252,6 +275,15 @@ class App:
                 self.show("you", said)
                 self.agent.inbox.append(said)
             return
+        if command is None and not typed and time.time() < self.talk_until:
+            said = " ".join(plain(text))
+            if END_TALK.fullmatch(said):
+                self.talk_over()
+                return
+            if NOTHING.fullmatch(said + " ") or len(said) < 3:
+                self.open_ears()
+                return                          # nice, but nothing to do
+            command = text
         if command is None:
             if not typed and time.time() - self.woken > 8 and not (time.time() - self.went < 3 and re.match(r"\W*(and|then)\b", text, re.I)):
                 return                          # not talking to us, so it is dropped
@@ -265,10 +297,20 @@ class App:
             self.show("new chat")
             return
         self.show("you", command)
+        if self.talking:
+            self.open_ears()
         self.learned.heard(command)
         if self.small_talk(command):
             return
         said = " ".join(plain(command))
+        own = self.own_shortcut(command)
+        if own:
+            self.show("log", f"shortcut: {own}")
+            command = own
+        if self.hands and UNDO.fullmatch(said):
+            self.spoken = not typed
+            self.begin(UNDO)
+            return
         if self.last_task and re.fullmatch(r"(?:(?:do|try) (?:it|that) )?(?:again|once more|one more time)|repeat (?:it|that)|(?:do|try) (?:it|that) again", said):
             command = self.last_task
         self.last_task, self.spoken = command, not typed
@@ -288,11 +330,43 @@ class App:
                 self.heard(text)
                 return True
             return False
-        if command and self.hands and instant.sure(command):
+        if command is None and time.time() < self.talk_until:
+            command = text
+        if command and self.hands and (instant.sure(command) or UNDO.fullmatch(instant.clean(command)) or self.own_shortcut(command)):
             self.heard(text)
             self.went = time.time()
             return True
         return False
+
+    # ---- without the wake word ----
+    def open_ears(self):
+        """For a while, or as long as the conversation goes on, the wake word is not needed."""
+        self.talk_until = time.time() + (180 if self.talking else 15 if self.cfg["converse"] and self.spoken else 0)
+        self.show("open ears", "1" if self.talk_until > time.time() else "")
+
+    def talk_over(self, quiet=False):
+        self.talking, self.talk_until = False, 0.0
+        self.show("open ears", "")
+        if not quiet:
+            self.show("aside", f"Okay. Say \"{self.cfg['wake']}\" when you need me.")
+
+    # ---- the user's own commands ----
+    @staticmethod
+    def own_shortcut(command):
+        mine, t = shortcuts(), instant.clean(command)
+        name = t if t in mine else re.sub(r"^(?:start|run|do|activate|turn on|switch to|launch|use|begin) (?:the |my )?|(?: (?:shortcut|routine|please))$", "", t)
+        return mine.get(name)
+
+    def make_shortcut(self, name, steps):
+        name = " ".join(re.findall(r"[\w'+-]+", name))
+        steps = re.sub(r"\b(\w+)\b", lambda m: FORMS.get(m[1].lower(), m[1]), steps.strip().rstrip("."))
+        steps = re.sub(r"\s*(?:,\s*(?:and\s+(?:then\s+)?)?|\band then\b)\s*", ", ", steps)
+        if instant.clean(name) in ("stop", "cancel", "") or limits.SECRET.search(steps):
+            return "That can't be a shortcut."
+        path = HERE / "my_shortcuts.txt"
+        old = [x for x in notes("my_shortcuts.txt", 6000).splitlines() if instant.clean(x.partition(":")[0]) != instant.clean(name)]
+        path.write_text("\n".join([x for x in old if x.strip()] + [f"{name}: {steps}"]) + "\n", encoding="utf-8")
+        return f"Saved. When you say \"{name}\", I do this: {steps}."
 
     def small_talk(self, command):
         """Dictation and things to remember. They need no AI."""
@@ -300,6 +374,22 @@ class App:
         if self.hands and DICTATE.fullmatch(said):
             self.dictating, self.chunks = True, []
             self.show("aside", "Dictation is on. Click into a text box and talk. Say \"new line\", \"scratch that\" or \"stop dictation\".")
+            return True
+        if TALK.fullmatch(said):
+            self.talking, self.spoken = True, True
+            self.open_ears()
+            self.show("aside", "Okay, just talk, you don't need the wake word now. Say \"that's all\" when you are done.")
+            return True
+        if (self.talking or time.time() < self.talk_until) and END_TALK.fullmatch(said):
+            self.talk_over()
+            return True
+        for form in MAKE:
+            m = form.fullmatch(command.strip())
+            if m:
+                self.show("note", self.make_shortcut(m[1], m[2]))
+                return True
+        if re.fullmatch(r"(?:what|which|show me my|list my|show my) ?(?:are my |own )?(?:shortcuts|routines)(?: do i have| are there)?", said):
+            self.show("ai", "\n".join(f"- {k}: {v}" for k, v in shortcuts().items()) or "None yet. Say \"make a shortcut called gaming mode that opens Steam and Discord\".")
             return True
         m = REMEMBER.fullmatch(command.strip())
         if m and not re.match(r"(to|when|what|how|where|who|the time)\b", m[1], re.I):
@@ -439,6 +529,8 @@ class App:
                     continue
                 self.work(task, number)
             except queue.Empty:
+                if self.talk_until and time.time() > self.talk_until:
+                    self.talk_over(quiet=not self.talking)
                 if self.unread:
                     self.read_ahead()
                 self.watch()
@@ -536,7 +628,15 @@ class App:
                 self.open_browser()
             if self.hands:
                 self.hands.web = None if self.by_hand else self.on_web
-            if self.hands and task is not PRACTICE:
+            if task is UNDO:
+                self.show("log", "TASK: undo")
+                said, task = self.hands.undo()
+                if not task:
+                    if said and not self.stop.is_set():
+                        self.show("note", said)
+                    return
+                self.show("step", "Taking it back")
+            elif self.hands and task is not PRACTICE:
                 self.show("log", f"TASK ({'spoken' if self.spoken else 'typed'}): {task[:300]}")
                 self.hands.spoken = self.spoken
                 self.hands.web_open = None if self.by_hand else self.open_page
@@ -601,6 +701,8 @@ class App:
                 was, self.busy = self.busy, False
                 if was:
                     self.show("idle", "")
+                    if self.talking or self.cfg["converse"]:
+                        self.open_ears()
         if used:
             self.last_used = ("pc" if used is self.hands else "web", time.time())
         if used and self.running:

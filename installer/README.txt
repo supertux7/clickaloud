@@ -9,7 +9,7 @@ INSTALL
 3. Choose the AI and the folder for it. Qwen4 35B is better and smarter overall, 33 GB. Ornith 1.5 9B is smaller and lighter,
    about 7 GB, for PCs with 16 GB of memory, but it makes more mistakes.
 4. Open Clickaloud. The first time it downloads the AI. If the internet stops, it goes on from there.
-Updating: just run the new Setup. Your settings, the AI files and what it learned are kept.
+Updating: it looks for new versions by itself and asks before it puts one in (Settings, General). Or just run the new Setup. Your settings, the AI files and what it learned are kept.
 
 HOW GOOD AND HOW FAST
 It shares the work between the graphics card (8 GB or more) and normal memory (32 GB or more).
@@ -45,6 +45,17 @@ Clear requests do not wait for the AI, they just happen:
   Searching           "google banana bread", "search YouTube for lofi music"
   Typing              "type hello there" writes where the cursor is. "again" does the last thing once more
 If it is not that clear, or something fails, the AI takes over and finds another way.
+
+"Undo that" takes the last task back: it reopens tabs and programs, closes what it opened, and gets files out of the recycle bin.
+What was not saved in a closed program does not come back, and neither does what was sent.
+
+SHORTCUTS OF YOUR OWN
+"browser, make a shortcut called gaming mode that opens Steam and Discord and sets the volume to 40". From then on "browser, gaming
+mode" does all of that. You can also write them in Settings, Rules, one per line. "What shortcuts do I have" shows them.
+
+CONVERSATION
+"browser, let's talk" and you do not need the wake word any more, until you say "that's all" or say nothing for 3 minutes.
+Settings, Voice, "Keep listening after an answer" does that for 15 seconds after every answer. It may react to other people then.
 
 DICTATION
 Say "browser, start dictation" and click into a text box. Everything you say is typed there, until you say "stop dictation".

@@ -4,6 +4,7 @@ import re
 
 import limits
 
+UNDO = re.compile(r"(?:undo|take back|reverse|revert)(?: (?:that|it|this|the last (?:thing|one|step|action)|what you (?:just )?did))?|(?:take|put) (?:that|it) back|bring (?:that|it) back")
 SITES = {"youtube": "youtube.com", "google": "google.com", "gmail": "mail.google.com", "reddit": "reddit.com", "twitch": "twitch.tv", "netflix": "netflix.com",
          "github": "github.com", "wikipedia": "wikipedia.org", "amazon": "amazon.com", "twitter": "x.com", "instagram": "instagram.com", "facebook": "facebook.com",
          "tiktok": "tiktok.com", "roblox": "roblox.com", "chatgpt": "chatgpt.com", "claude": "claude.ai", "google maps": "maps.google.com", "maps": "maps.google.com",
@@ -170,7 +171,7 @@ def read(text):
     if words:
         return [("type", words)]
     t = clean(text)
-    if not t or len(t) > 140:
+    if not t or len(t) > 260:
         return None
     whole = one(t)
     if whole and whole[0] in ("search", "youtube", "scroll to"):       # "google cats and dogs" is one thing
@@ -192,7 +193,7 @@ def read(text):
     if len(out) > 1 and any(x[0] in ("search", "youtube", "scroll to", "scroll on") for x in out[:-1]):
         return None                             # the next step then depends on what comes up
     out = [x for i, x in enumerate(out) if not (x[0] == "tab new" and i + 1 < len(out) and out[i + 1][0] in ("open", "search", "youtube"))]     # those open one anyway
-    return out if 0 < len(out) <= 8 else None
+    return out if 0 < len(out) <= 12 else None
 
 
 def fine(step):
@@ -294,6 +295,9 @@ def do(hands, pc, what, value, ready):
                      "tab again": ("ctrl+shift+t", "the tab is back"), "page back": ("alt+left", "went back"), "page forward": ("alt+right", "went forward"),
                      "page reload": ("f5", "reloaded the page")}[what]
         pc.key(key)
+        back = {"tab new": "ctrl+w", "tab next": "ctrl+shift+tab", "tab last": "ctrl+tab", "tab again": "ctrl+w", "page back": "alt+right", "page forward": "alt+left"}.get(what)
+        if back:
+            pc.can_undo("it is as before", lambda h=pc.target: pc.shortcut_in(h, back))
         return done
     if what in ("scroll", "scroll on", "scroll to"):
         pc.use_front()
@@ -374,6 +378,7 @@ def do(hands, pc, what, value, ready):
             ready = ("url", ("https://www.youtube.com/results?search_query=" if what == "youtube" else hands.cfg["search"]) + quote_plus(value), "")
         if ready[0] == "url" and hands.web_open and not browser:       # the browser window of its own
             hands.outside(hands.web_open, ready[1])
+            hands.trace.append(f"open {ready[1]} in the browser")
             return f"{name[0].upper() + name[1:]} {'are' if name.startswith('results') else 'is'} open"
         if browser:
             pc.use_browser(browser)
