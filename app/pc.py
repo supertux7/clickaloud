@@ -779,6 +779,9 @@ class PC:
             raise Refused("that place is off limits")
         if re.match(r"ms-settings:[\w-]*$", t, re.I):
             return "uri", t, ""
+        t = re.sub(r"^([\w -]+)\.exe$", r"\1", t, flags=re.I)                  # notepad.exe is notepad
+        if re.match(r"(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(/\S*)?$", t, re.I):     # something on this PC or in the home network
+            t = "http://" + t
         path = Path(os.path.expanduser(t))
         if re.match(r"([a-z]:[\\/]|~|\\\\)", t, re.I):
             if t.startswith("\\\\"):
