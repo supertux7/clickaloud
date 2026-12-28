@@ -42,7 +42,7 @@ It comes without any warranty, see the [license](LICENSE).
 
 ## Install
 
-1. Download `ClickaloudSetup.exe` from the [Releases](../../releases) page and open it.
+1. Download the Setup file from the [newest release](../../releases/latest) and open it.
 2. Windows warns about it, because the file is not signed yet. Choose **More info**, then **Run anyway**. If you would rather not trust a file, you can read the code here and [build it yourself](#build-it-yourself).
 3. Setup asks which AI you want and where to keep it. The first time you open Clickaloud, it downloads that.
 
