@@ -9,13 +9,13 @@ import learned
 import limits
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.9.8 beta"
+VERSION = "0.9.9 beta"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
             "models": "", "keys": {},
             "whole_pc": True, "closed": "", "every_picture": False,
-            "yolo": False, "on_top": True, "direct": False,                    # joins the pages of the open browser, which needs a permission in there
+            "metro": False, "accent": {}, "places": {}, "yolo": False, "on_top": True, "direct": False,                    # joins the pages of the open browser, which needs a permission in there
             "own_browser": False, "chosen": False, "use_cookies": True, "use_history": False, "search": "https://search.brave.com/search?q="}
 WEB = re.compile(r"\b(web ?sites?|web|browser|tabs?|pages?|youtube|google|video|videos|quiz|questions?|form|links?|https?|www|\w+\.(com|org|net|io|gov|edu|tv))\b", re.I)
 PC = re.compile(r"\b(files?|folders?|desktop|downloads?|documents|windows|program|programs|app|apps|settings|pc|computer|screens?|monitors?|drive|disk|command|"
@@ -141,7 +141,7 @@ class App:
         if not make:
             import cursor
             import pc
-            self.cfg["browsers"], pointer = pc.BROWSERS, cursor.Cursor(color=self.cfg.get("pointer", "#FFC400"))
+            self.cfg["browsers"], pointer = pc.BROWSERS, cursor.Cursor(color=self.cfg["pointer_now"] if self.cfg.get("pointer_now") else "#FFC400")
             make = lambda: pc.PC(self.cfg, pointer, log)
         else:
             pointer = self.cfg["pointer"]

@@ -1,23 +1,26 @@
 """The window. Start this one."""
-import base64, getpass, os, re, sys, threading, time, traceback
+import base64, ctypes, getpass, os, re, sys, threading, time, traceback
 
 os.environ.pop("PYTHONHOME", None)              # only our own start needs it, not the programs that get opened from here
 
-from PySide6.QtCore import QEvent, QLockFile, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QEvent, QLockFile, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QLineEdit, QMenu, QPushButton, QScrollArea,
-                               QStackedWidget, QSystemTrayIcon, QTextEdit, QWidget)
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QColorDialog, QComboBox, QFileDialog, QFrame, QLineEdit, QMenu, QPushButton, QScrollArea,
+                               QSizePolicy, QStackedWidget, QSystemTrayIcon, QTextEdit, QWidget)
 
 from pathlib import Path
 
 import browser
+import cursor
 import engine
 import keys
 import main
 import storage
-from parts import (BG, DIM, INK, LINE, RAISED, RED, STYLE, TEXT, YELLOW, Bar, Choice, IconButton, KeyBox, Logo, Switch, Words,
-                   app_icon, button, clear, column, font, load_fonts, row, tray_icon)
+import metro
+import parts as P
+from parts import (Bar, Choice, IconButton, KeyBox, Logo, Swatch, Switch, Words, app_icon, button, clear, column, font, load_fonts, row, say,
+                   tray_icon)
 
 CALL = "Clickaloud-" + getpass.getuser()          # a second start uses this to wake up the first one
 IDEAS = ["Open YouTube and find lofi music", "Take a screenshot", "How full is my drive?", "Open Notepad and write a short poem"]
@@ -68,7 +71,7 @@ class Picture(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), 10, 10)
+        path.addRoundedRect(QRectF(self.rect()), P.round_(10), P.round_(10))
         p.setClipPath(path)
         h = self.width() * self.pm.height() / self.pm.width()
         p.drawPixmap(QRectF(0, 0, self.width(), h), self.pm, QRectF(self.pm.rect()))
@@ -86,18 +89,18 @@ class Work(QFrame):
         self.logo = Logo(20)
         self.logo.set_mode("think")
         self.now = Words("Looking at the page", 14, "Medium")
-        self.time = Words("0:00", 12, color=DIM)
+        self.time = Words("0:00", 12, color=P.DIM)
         self.time.setWordWrap(False)
         top.addWidget(self.logo, 0, Qt.AlignTop)
         top.addWidget(self.now, 1)
         top.addWidget(self.time, 0, Qt.AlignTop)
         v.addLayout(top)
-        self.progress = Words("", 13, color=DIM)
+        self.progress = Words("", 13, color=P.DIM)
         self.progress.hide()
         v.addWidget(self.progress)
         self.picture = Picture()
         v.addWidget(self.picture)
-        self.list = Words("", 12, color=DIM, select=True)
+        self.list = Words("", 12, color=P.DIM, select=True)
         self.list.hide()
         v.addWidget(self.list)
         self.bar = row(gap=14)
@@ -126,7 +129,7 @@ class Work(QFrame):
 
     def label(self):
         n = self.count or len(self.steps)
-        self.more.setText("Hide steps" if self.open else f"Show {n} step" + "s" * (n != 1))
+        self.more.setText(say("Hide steps" if self.open else f"Show {n} step" + "s" * (n != 1)))
 
     def set_progress(self, text):
         self.progress.setText(text)
@@ -140,7 +143,7 @@ class Work(QFrame):
     def draw_picture(self):
         on = self.cfg["show_picture"]
         self.picture.setVisible(on and self.logo.mode == "think" and self.picture.pm is not None)
-        self.see.setText("Hide what it sees" if on else "Show what it sees")
+        self.see.setText(say("Hide what it sees" if on else "Show what it sees"))
 
     def toggle_picture(self):
         self.save(show_picture=not self.cfg["show_picture"])
@@ -158,13 +161,13 @@ class Work(QFrame):
     def finish(self):
         self.tick()
         self.logo.set_mode("rest")
-        self.logo.color = "#6B79AE"
+        self.logo.color = P.DONE
         self.logo.update()
         self.picture.hide()
         self.see.hide()
         self.progress.hide()
         self.now.setText(f"Finished in {self.count or len(self.steps) or 1} step" + "s" * ((self.count or len(self.steps)) != 1))
-        self.now.setStyleSheet(f"color: {DIM}; background: transparent;")
+        self.now.setStyleSheet(f"color: {P.DIM}; background: transparent;")
 
 
 class Composer(QFrame):
@@ -201,7 +204,7 @@ class Composer(QFrame):
         self.box.document().setDocumentMargin(2)
         self.box.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.box.setAccessibleName("Message")
-        self.go = IconButton("send", "Send", self.press, color=INK, back=YELLOW)
+        self.go = IconButton("send", "Send", self.press, color=P.INK, back=P.ACCENT)
         h.addWidget(self.mic, 0, Qt.AlignBottom)
         h.addWidget(self.box, 1, Qt.AlignVCenter)
         h.addWidget(self.go, 0, Qt.AlignBottom)
@@ -222,9 +225,9 @@ class Composer(QFrame):
     def draw(self):
         typed = bool(self.box.toPlainText().strip())
         if self.busy and not typed:
-            self.go.set("stop", "Stop", "#FFFFFF", "#C8414B")
+            self.go.set("stop", "Stop", *((P.INK, P.ACCENT) if P.METRO else ("#FFFFFF", "#C8414B")))
         else:
-            self.go.set("send", "Send", INK if typed else DIM, YELLOW if typed else RAISED)
+            self.go.set("send", "Send", P.INK if typed else P.DIM, P.ACCENT if typed else P.RAISED)
 
     def set_busy(self, busy):
         self.busy = busy
@@ -251,7 +254,7 @@ class Chat(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFrameShape(QFrame.NoFrame)
         inside = QWidget()
-        self.v = column(inside, (18, 10, 14, 14), 12)
+        self.v = column(inside, (0, 10, 12, 14) if P.METRO else (18, 10, 14, 14), 12)
         self.v.addStretch(1)
         self.setWidget(inside)
         self.bubbles, self.stick = [], True
@@ -277,8 +280,11 @@ class Chat(QScrollArea):
         self.stick = True
         self.add(f, Qt.AlignRight)
 
-    def theirs(self, text, color=TEXT):
-        self.add(Words(text, 15, color=color, select=True))
+    def theirs(self, text, color=""):
+        w = Words(text, 15 if not P.METRO or not color else 13, color=color, select=True)
+        if P.METRO and not color:               # its answers have a line in the accent color
+            w.setStyleSheet(f"color: {P.TEXT}; background: transparent; border: 0 solid {P.ACCENT}; border-left-width: 3px; padding: 4px 0 4px 14px;")
+        self.add(w)
 
     def most(self, part):
         return max(120, int((self.viewport().width() - 40) * part) - 28)
@@ -295,6 +301,7 @@ class Window(QWidget):
     def __init__(self, cfg, place):
         super().__init__()
         self.cfg, self.place = cfg, place
+        self.said, self.tiles, self.restyle, self.body = [], None, False, None       # said: the chat, to draw it again in the other design
         self.app = self.speech = self.ears = self.stream = self.sd = self.voice = self.work = self.asking = None
         self.muted = self.busy = self.ready = self.talking = False
         self.pace, self.name, self.trouble = "", "brave", ""
@@ -302,10 +309,12 @@ class Window(QWidget):
         self.engine = cfg["engine"] = engine.Engine(cfg)
         self.setObjectName("root")
         self.setWindowTitle("Clickaloud")
-        self.setMinimumSize(390, 520)
-        self.moving, self.move_text, self.taken, self.look, self.changing, self.fresh = False, None, set(), None, "", False
+        self.setMinimumSize(390, 640 if P.METRO else 520)
+        self.moving, self.move_text, self.taken, self.look, self.changing, self.fresh, self.ticked = False, None, set(), None, "", False, 0.0
+        self.tray = None
         self.build()
         self.make_tray()
+        self.draw_state()
         self.came.connect(self.handle)
         self.keys = keys.Keys(lambda name: self.show_it("key", name))
         self.set_keys()
@@ -315,16 +324,78 @@ class Window(QWidget):
 
     # ---- layout ----
     def build(self):
-        v = column(self, gap=0)
+        """Makes everything in the window. Also used again when the design changes."""
+        if self.body:
+            self.body.hide()
+            self.body.deleteLater()
+        else:
+            column(self, gap=0)
+        self.body = QWidget(objectName="root")
+        self.layout().addWidget(self.body)
+        self.pages = QStackedWidget()
+        self.build_metro() if P.METRO else self.build_soft()
+        self.build_pages()
+        self.draw_sound()
+
+    def build_metro(self):
+        """The flat design: a big thin name on top, tiles, and the chat next to them or below."""
+        v = column(self.body, (30, 12, 30, 20), 10)
+        top = row(gap=0)
+        self.title = Words("clickaloud", 52)
+        self.title.setWordWrap(False)
+        self.status = Words("starting", 17, color=P.SOFT_ACCENT)
+        self.status.setWordWrap(False)
+        self.status.setContentsMargins(0, 0, 0, 13)
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        top.addWidget(self.title)
+        top.addSpacing(18)
+        top.addWidget(self.status, 1, Qt.AlignBottom)
+        self.yolo = button("yolo", self.end_yolo, "yolo", 12)
+        self.yolo.setToolTip("YOLO mode is on: it never asks. Click to turn it off")
+        top.addWidget(self.yolo, 0, Qt.AlignVCenter)
+        top.addSpacing(8)
+        hide = button("hide", self.hide_it, "", 13)
+        hide.setToolTip("It keeps running next to the clock")
+        top.addWidget(hide, 0, Qt.AlignVCenter)
+        v.addLayout(top)
+        self.tiles = metro.Tiles(self)
+        self.logo = self.tiles.core
+        self.sound = self.gear = None
+        self.split = QBoxLayout(QBoxLayout.LeftToRight)
+        self.split.addWidget(self.tiles, 0, Qt.AlignTop)
+        self.split.addWidget(self.pages, 1)
+        v.addLayout(self.split, 1)
+        self.fit_tiles()
+
+    def fit_tiles(self):
+        """Next to the chat if there is room, else above it."""
+        big, side = self.width() >= metro.WIDE, 30 if self.width() >= metro.WIDE else 16
+        self.body.layout().setContentsMargins(side, 12 if big else 6, side, 20 if big else 12)
+        self.split.setDirection(QBoxLayout.LeftToRight if big else QBoxLayout.TopToBottom)
+        self.split.setSpacing(30 if big else 4)
+        self.title.setFont(font(52 if big else 34))
+        self.title.setMinimumWidth(self.title.sizeHint().width())
+        self.status.setFont(font(17 if big else 13))
+        self.status.setContentsMargins(0, 0, 0, 13 if big else 8)
+        self.tiles.arrange(big, self.width() - 2 * side)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.tiles:
+            self.fit_tiles()
+
+    def build_soft(self):
+        self.tiles = None
+        v = column(self.body, gap=0)
         head = row(margins=(18, 14, 12, 8), gap=11)
         self.logo = Logo(30)
         names = column(gap=0)
         title = row(gap=6)
         title.addWidget(Words("Clickaloud", 15, "Semi"))
-        title.addWidget(Words("beta", 11, color=DIM), 0, Qt.AlignBottom)
+        title.addWidget(Words("beta", 11, color=P.DIM), 0, Qt.AlignBottom)
         title.addStretch()
         names.addLayout(title)
-        self.status = Words("Starting", 12, color=DIM)
+        self.status = Words("Starting", 12, color=P.DIM)
         names.addWidget(self.status)
         self.sound = IconButton("sound", "", self.toggle_sound)
         self.gear = IconButton("settings", "Settings", self.open_settings)
@@ -338,10 +409,9 @@ class Window(QWidget):
         head.addWidget(self.gear)
         head.addWidget(IconButton("hide", "Hide. It keeps running next to the clock", self.hide_it))
         v.addLayout(head)
-        self.draw_sound()
-
-        self.pages = QStackedWidget()
         v.addWidget(self.pages, 1)
+
+    def build_pages(self):
         # chat
         talk = QWidget(objectName="page")
         c = column(talk, gap=0)
@@ -350,12 +420,13 @@ class Window(QWidget):
         e = column(self.empty, (30, 0, 30, 0), 10)
         e.addStretch(5)
         self.big = Logo(92)
+        self.big.setVisible(not P.METRO)        # there the big tile does that
         e.addWidget(self.big, 0, Qt.AlignHCenter)
         e.addSpacing(12)
-        title = Words("What should I do?", 25, "Bold")
+        title = Words(say("What should I do?"), 30 if P.METRO else 25, "Bold")
         title.setAlignment(Qt.AlignHCenter)
         e.addWidget(title)
-        self.hint = Words("", 14, color=DIM)
+        self.hint = Words("", 14, color=P.DIM)
         self.hint.setAlignment(Qt.AlignHCenter)
         e.addWidget(self.hint)
         e.addSpacing(16)
@@ -366,13 +437,14 @@ class Window(QWidget):
         self.middle.addWidget(self.empty)
         self.middle.addWidget(self.chat)
         c.addWidget(self.middle, 1)
-        low = column(margins=(14, 4, 14, 10), gap=7)
+        low = column(margins=(0, 8, 0, 0) if P.METRO else (14, 4, 14, 10), gap=7)
         self.composer = Composer(lambda: self.toggle_mute(), self.stop)
         self.composer.sent.connect(self.send)
+        self.composer.mic.setVisible(not P.METRO)
         low.addWidget(self.composer)
-        foot = row(margins=(10, 0, 10, 0))
-        self.model = Words(f"{self.engine.title}, on this PC", 11, color=DIM)
-        self.speed = Words("", 11, color=DIM)
+        foot = row(margins=(0, 0, 0, 0) if P.METRO else (10, 0, 10, 0))
+        self.model = Words(f"{self.engine.title}, on this PC", 11, color=P.DIM)
+        self.speed = Words("", 11, color=P.DIM)
         self.speed.setAlignment(Qt.AlignRight)
         foot.addWidget(self.model, 1)
         foot.addWidget(self.speed, 1)
@@ -381,13 +453,80 @@ class Window(QWidget):
         self.pages.addWidget(talk)
         # first start
         self.welcome = QWidget(objectName="page")
-        self.w = column(self.welcome, (26, 4, 26, 24), 12)
+        self.w = column(self.welcome, (0, 4, 0, 8) if P.METRO else (26, 4, 26, 24), 12)
         self.pages.addWidget(self.welcome)
         # settings
         self.settings = QScrollArea(widgetResizable=True)
         self.settings.setFrameShape(QFrame.NoFrame)
         self.settings.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.pages.addWidget(self.settings)
+
+    def set_look(self):
+        """Draws everything again after the design or the accent color changed. The chat stays."""
+        if self.busy or self.asking or self.changing or self.moving:
+            self.restyle = True                 # as soon as that is over
+            return
+        self.restyle = False
+        use_look(self.cfg)
+        open_, chat, hint = self.pages.currentWidget() is self.settings, self.middle.currentWidget() is self.chat, self.hint.text()
+        where = self.settings.verticalScrollBar().value()
+        self.work = None
+        self.build()
+        self.hint.setText(hint)
+        for kind, text in self.said:
+            self.draw_said(kind, text)
+        self.middle.setCurrentWidget(self.chat if chat else self.empty)
+        self.setMinimumSize(390, 640 if P.METRO else 520)
+        self.look = None
+        self.setWindowIcon(app_icon())
+        self.tray.setIcon(tray_icon())
+        self.color_frame()
+        if open_:
+            self.open_settings()
+            QTimer.singleShot(30, lambda: self.settings.verticalScrollBar().setValue(where))
+        self.draw_state()
+
+    def change_look(self, on):
+        """The switch in the settings. Each design remembers its own window size."""
+        self.keep_place()
+        self.save(metro=on)
+        self.set_look()
+        self.put_place()
+
+    def change_accent(self, color):
+        self.save(accent={**self.cfg["accent"], "metro" if self.cfg["metro"] else "soft": color})
+        self.set_look()
+
+    def other_color(self):
+        now = QColorDialog.getColor(QColor(P.ACCENT), self, "Accent color")
+        if now.isValid():
+            self.change_accent(now.name())
+
+    def color_frame(self):
+        """A dark title bar in the color of the design. Windows 10 only knows dark."""
+        if os.name == "nt":
+            c, hwnd = QColor(P.BG), ctypes.c_void_p(int(self.winId()))
+            for what, value in ((20, 1), (35, c.red() | c.green() << 8 | c.blue() << 16)):
+                v = ctypes.c_int(value)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, what, ctypes.byref(v), 4)
+
+    # ---- where the window is ----
+    def keep_place(self):
+        if not self.isMinimized() and not self.isMaximized():
+            g = self.geometry()
+            self.save(places={**self.cfg["places"], "metro" if P.METRO else "soft": [g.x(), g.y(), g.width(), g.height()]})
+
+    def put_place(self):
+        """Where it was last time, if that screen is still there."""
+        old = self.cfg["places"].get("metro" if self.cfg["metro"] else "soft")
+        if old:
+            r = QRect(*old)
+            if any(s.availableGeometry().intersected(r).width() > 150 and s.availableGeometry().contains(r.x() + r.width() // 2, r.y() + 10) for s in QGuiApplication.screens()):
+                self.setGeometry(r)
+                return
+        room, bar = QGuiApplication.primaryScreen().availableGeometry(), 32
+        wide, high = (min(1060, room.width() - 40), min(700, room.height() - bar - 8)) if self.cfg["metro"] else (460, room.height() - bar - 8)
+        self.setGeometry(room.right() - wide - (12 if self.cfg["metro"] else 0), room.bottom() - high - 8, wide, high)
 
     # ---- hiding ----
     def make_tray(self):
@@ -421,7 +560,6 @@ class Window(QWidget):
     def pin(self):
         """Always on top of other windows, or not."""
         if os.name == "nt":
-            import ctypes
             place = ctypes.c_void_p(-1 if self.cfg["on_top"] else -2)
             ctypes.windll.user32.SetWindowPos(ctypes.c_void_p(int(self.winId())), place, 0, 0, 0, 0, 0x13)      # not moved, not resized, not activated
 
@@ -466,7 +604,7 @@ class Window(QWidget):
             self.fresh = True
             self.stop()
             return
-        self.fresh, self.work, old = False, None, self.chat
+        self.fresh, self.work, self.said, old = False, None, [], self.chat
         self.chat = Chat()
         self.middle.addWidget(self.chat)
         self.middle.setCurrentWidget(self.empty)
@@ -482,6 +620,8 @@ class Window(QWidget):
         self.came.emit(kind, text)
 
     def handle(self, kind, text):
+        if kind in ("you", "ai", "error", "aside", "note") or kind == "step" and not self.busy:
+            self.said = (self.said + [(kind, str(text))])[-120:]
         if kind == "you":
             self.middle.setCurrentWidget(self.chat)
             self.chat.mine(text)
@@ -495,20 +635,20 @@ class Window(QWidget):
             log(str(text))
             self.end_work()
             self.middle.setCurrentWidget(self.chat)
-            self.chat.theirs(str(text), "#FF9CA1")
+            self.chat.theirs(str(text), P.BAD)
             self.tell("Clickaloud has a problem", str(text))
         elif kind == "aside":                   # said between tasks
             self.middle.setCurrentWidget(self.chat)
-            self.chat.theirs(text, DIM)
+            self.chat.theirs(text, P.DIM)
             self.lift()
         elif kind == "note":
             self.end_work()
-            self.chat.theirs(text, DIM)
+            self.chat.theirs(text, P.DIM)
         elif kind == "step":
             if self.busy:
                 self.need_work().step(text)
             else:
-                self.chat.theirs(text, DIM)
+                self.chat.theirs(text, P.DIM)
         elif kind == "progress" and self.work:
             self.work.set_progress(text)
         elif kind == "photo" and text and self.busy:
@@ -548,6 +688,8 @@ class Window(QWidget):
             self.composer.set_busy(False)
             if self.fresh:
                 QTimer.singleShot(0, self.new_chat)
+            if self.restyle:
+                QTimer.singleShot(0, self.set_look)
         elif kind == "new chat":
             self.new_chat()
         elif kind == "talking":
@@ -582,6 +724,9 @@ class Window(QWidget):
             self.composer.box.setFocus()
         self.draw_state()
 
+    def draw_said(self, kind, text):
+        self.chat.mine(text) if kind == "you" else self.chat.theirs(text, {"ai": "", "error": P.BAD}.get(kind, P.DIM))
+
     def need_work(self):
         if not self.work:
             self.work = Work(self.cfg, self.save)
@@ -607,9 +752,9 @@ class Window(QWidget):
         f = QFrame()
         f.setObjectName("ask")
         v = column(f, (16, 14, 16, 14), 11)
-        v.addWidget(Words(text, 15, "Medium", "#FFE9A0", select=True))
+        v.addWidget(Words(text, 15, "Medium", P.TEXT if P.METRO else "#FFE9A0", select=True))
         if kind == "question":
-            v.addWidget(Words("Type your answer, or just say it.", 13, color="#C9BD8D"))
+            v.addWidget(Words("Type your answer, or just say it.", 13, color=P.DIM if P.METRO else "#C9BD8D"))
         else:
             h = row()
             answers = [("Yes", "yes", "main")] + [("Always for this task", "yes always", "")] * (kind == "confirm all") + \
@@ -631,6 +776,9 @@ class Window(QWidget):
             logo.hear(level)
         if self.work:
             self.work.tick()
+        if self.tiles and self.isVisible() and time.time() - self.ticked > 1:      # the clock, and how much it learned
+            self.ticked = time.time()
+            self.tiles.refresh("", getattr(self, "mode", "rest"))
         if self.ears and self.ears.failed:
             self.show_it("error", f"Listening stopped working: {self.ears.failed}")
             self.ears.failed = None
@@ -653,10 +801,13 @@ class Window(QWidget):
             text, mode = f"Listening for \"{self.cfg['wake']}\"", "listen"
         else:
             text, mode = "Microphone is off" if self.stream else "Ready", "rest"
-        self.status.setText(text)
+        self.status.setText(say(text))
         self.yolo.setVisible(self.cfg["yolo"])
         self.logo.set_mode(mode)
         self.big.set_mode(mode)
+        self.mode = mode
+        if self.tiles:
+            self.tiles.refresh(text, mode)
         if self.ready:
             self.hint.setText(f"Say \"{self.cfg['wake']}\" and then what you want, or type it." if hears else
                               "Type it below." if self.stream else "Type it below, or press the microphone to talk.")
@@ -664,9 +815,9 @@ class Window(QWidget):
             self.composer.mic.set("mic", "Set up microphone")
         else:
             self.composer.mic.set("mic_off" if self.muted else "mic", "Turn microphone on" if self.muted else "Mute",
-                                  RED if self.muted else YELLOW)
+                                  P.RED if self.muted else P.ACCENT)
 
-        look = RED if self.stream and self.muted else "#FFFFFF" if self.asking else None
+        look = P.RED if self.stream and self.muted else "#FFFFFF" if self.asking else None
         if look != self.look:
             self.look = look
             self.tray.setIcon(tray_icon(look))
@@ -715,18 +866,21 @@ class Window(QWidget):
 
     def draw_sound(self):
         on = self.cfg["speak"]
+        if self.tiles:
+            self.draw_state() if self.tray else None
+            return
         self.sound.set("sound" if on else "sound_off", "Talks out loud. Press to silence it" if on else "Silent. Press to let it talk")
 
     # ---- first start ----
     def page(self, title, text=""):
         clear(self.w)
         self.w.addStretch(2)
-        logo = Logo(60)
+        logo = Logo(48 if P.METRO else 60)
         self.w.addWidget(logo)
         self.w.addSpacing(6)
-        self.w.addWidget(Words(title, 25, "Bold"))
+        self.w.addWidget(Words(say(title), 25, "Bold"))
         if text:
-            self.w.addWidget(Words(text, 14, color=DIM))
+            self.w.addWidget(Words(text, 14, color=P.DIM))
         self.w.addSpacing(6)
         self.pages.setCurrentWidget(self.welcome)
         return logo
@@ -751,13 +905,13 @@ class Window(QWidget):
         v = column(f, (18, 15, 18, 16), 9)
         self.w.addWidget(f)
         self.where = Words(f"Goes in {here}\n{room:.0f} GB free there" + ("" if room >= gb else ". That is not enough, pick another place."),
-                           13, color=DIM)
+                           13, color=P.DIM)
         v.addWidget(Words("Where to keep it", 14, "Medium"))
         v.addWidget(self.where)
         v.addWidget(button("Pick another folder", self.pick_first, "", 13), 0, Qt.AlignLeft)
-        self.w.addWidget(Words("Use an SSD. You can change the AI and the folder later in Settings.", 12, color=DIM))
+        self.w.addWidget(Words("Use an SSD. You can change the AI and the folder later in Settings.", 12, color=P.DIM))
         if problem:
-            self.w.addWidget(Words(problem, 13, color="#FF9CA1"))
+            self.w.addWidget(Words(problem, 13, color=P.BAD))
         go = button("Try again" if problem else "Download", self.begin_get, "main", 15)
         self.w.addWidget(go, 0, Qt.AlignLeft)
         QTimer.singleShot(0, go, go.setFocus)
@@ -783,7 +937,7 @@ class Window(QWidget):
         f = QFrame(objectName="card")
         v = column(f, (18, 16, 18, 17), 10)
         self.w.addWidget(f)
-        self.get_title, self.get_bar, self.get_text = Words("Starting", 15, "Semi"), Bar(), Words("", 13, color=DIM)
+        self.get_title, self.get_bar, self.get_text = Words("Starting", 15, "Semi"), Bar(), Words("", 13, color=P.DIM)
         for x in (self.get_title, self.get_bar, self.get_text):
             v.addWidget(x)
         if change:
@@ -947,7 +1101,7 @@ class Window(QWidget):
         box = QFrame()
         box.setObjectName("field")
         h = row(box, (12, 5, 5, 5))
-        h.addWidget(Words(address, 13, color=DIM, select=True), 1)
+        h.addWidget(Words(address, 13, color=P.DIM, select=True), 1)
         copy = button("Copied", lambda: (QGuiApplication.clipboard().setText(address), copy.setText("Copied")), "", 12)
         h.addWidget(copy)
         QTimer.singleShot(2500, copy, lambda: copy.setText("Copy"))
@@ -956,7 +1110,7 @@ class Window(QWidget):
         v.addWidget(Words(f"3.  Press Allow when {title} asks", 14, "Medium"))
         self.w.addWidget(f)
         self.w.addWidget(Words("I'm watching for it and go on by myself. Other programs can ask to connect while it's ticked, so "
-                               "untick it when you're done.", 13, color=DIM))
+                               "untick it when you're done.", 13, color=P.DIM))
         self.w.addWidget(button("Use a separate browser instead", lambda: self.pick(False), "link", 13), 0, Qt.AlignLeft)
         self.w.addStretch(3)
         QGuiApplication.clipboard().setText(address)
@@ -965,7 +1119,7 @@ class Window(QWidget):
         logo = self.page("Say something", "Press the button and talk normally for 5 seconds. I'll find the microphone that hears you best.")
         self.mic_logo = logo
         self.mic_go = button("Start", self.mic_check, "main")
-        self.mic_note = Words("", 14, color=DIM)
+        self.mic_note = Words("", 14, color=P.DIM)
         h = row()
         h.addWidget(self.mic_go)
         h.addWidget(button("Skip, I'll type", lambda: self.pages.setCurrentIndex(0), "link"))
@@ -1004,7 +1158,7 @@ class Window(QWidget):
             return
         self.mic_logo.set_mode("rest")
         self.mic_go.setEnabled(True)
-        self.mic_go.setText("Try again")
+        self.mic_go.setText(say("Try again"))
         if problem:
             self.mic_note.setText(problem)
         else:
@@ -1017,10 +1171,10 @@ class Window(QWidget):
             self.close_settings()
             return
         inside = QWidget()
-        v = column(inside, (18, 6, 16, 26), 10)
+        v = column(inside, (0, 0, 12, 20) if P.METRO else (18, 6, 16, 26), 10)
         top = row(gap=6)
         top.addWidget(IconButton("back", "Back", self.close_settings))
-        top.addWidget(Words("Settings", 20, "Bold"), 1)
+        top.addWidget(Words(say("Settings"), 30 if P.METRO else 20, "Bold"), 1)
         v.addLayout(top)
         chips, parts, now = {}, {}, [None]
         bar = row(gap=5)
@@ -1046,7 +1200,7 @@ class Window(QWidget):
         def group(title):
             v = now[0]
             v.addSpacing(4)
-            v.addWidget(Words(title, 13, "Semi", DIM))
+            v.addWidget(Words(say(title), 22 if P.METRO else 13, "Semi", P.TEXT if P.METRO else P.DIM))
             f = QFrame()
             f.setObjectName("card")
             g = column(f, (18, 6, 16, 6), 0)
@@ -1057,7 +1211,7 @@ class Window(QWidget):
             h = row(margins=(0, 11, 0, 11), gap=14)
             words = column(gap=2)
             words.addWidget(Words(title, 14, "Medium"))
-            small = Words(text, 12, color=DIM)
+            small = Words(text, 12, color=P.DIM)
             if not text:
                 small.hide()
             words.addWidget(small)
@@ -1075,7 +1229,7 @@ class Window(QWidget):
             box.setAcceptRichText(False)
             box.setTabChangesFocus(True)
             box.setFixedHeight(110)
-            box.setStyleSheet(f"background: {BG}; border: 1px solid {LINE}; border-radius: 10px; padding: 6px 8px;")
+            box.setStyleSheet(P.box_style())
             box.setPlaceholderText(hint)
             box.setPlainText(path.read_text(encoding="utf-8-sig", errors="replace") if path.exists() else "")
             box.textChanged.connect(lambda: path.write_text(box.toPlainText(), encoding="utf-8"))
@@ -1093,22 +1247,36 @@ class Window(QWidget):
             return Switch(self.cfg[key], change, title)
 
         tab("General")
+        g = group("Look")
+        line(g, "Flat design", "Black with flat tiles, thin letters and a soft shine. Off is the round blue one.",
+             Switch(self.cfg["metro"], lambda on: QTimer.singleShot(180, lambda: self.change_look(on)), "Flat design"))
+        now_color = self.cfg["accent"].get("metro" if self.cfg["metro"] else "soft", "")
+        line(g, "Accent color", "For buttons, the logo and the pointer of the AI. Each design keeps its own.")
+        h = row(gap=5)
+        known = [c.lower() for _, c in P.COLORS]
+        used = (now_color or P.START).lower()
+        for name, c in P.COLORS + ([] if used in known else [("Your color", used)]):
+            h.addWidget(Swatch(name, c, c.lower() == used, lambda c: QTimer.singleShot(0, lambda: self.change_accent(c))))
+        h.addStretch(1)
+        h.addWidget(button("Other", self.other_color, "", 13))
+        g.addLayout(h)
+        g.addSpacing(12)
         g = group("This PC")
         g.setContentsMargins(18, 6, 16, 14)
         line(g, "Always on top", "This window stays in front. The AI does not see it and clicks right through it.", switch("on_top", "Always on top", state=True))
         line(g, "Use the whole PC", "Programs, files, settings and commands, with its own pointer. It asks before it deletes, sends, buys, installs or changes "
              "something. Counts from the next start.", switch("whole_pc", "Use the whole PC"))
         line(g, "YOLO mode", "It never asks and just does it, also sending, deleting and installing. Only buying things and wiping disks stay off, and "
-             "it still never types passwords. Stop it with the red button or your shortcut.", switch("yolo", "YOLO mode", state=True))
+             "it still never types passwords. Stop it with the stop button or your shortcut.", switch("yolo", "YOLO mode", state=True))
         g.addWidget(Words("Places it must never open, one per line, like D: or a folder name. Passwords, wallets and bank sites are always off limits. "
-                          "Counts from the next start.", 12, color=DIM))
+                          "Counts from the next start.", 12, color=P.DIM))
         g.addSpacing(8)
         no = QTextEdit()
         no.setFont(font(14))
         no.setAcceptRichText(False)
         no.setTabChangesFocus(True)
         no.setFixedHeight(76)
-        no.setStyleSheet(f"background: {BG}; border: 1px solid {LINE}; border-radius: 10px; padding: 6px 8px;")
+        no.setStyleSheet(P.box_style())
         no.setPlaceholderText("My private folder")
         no.setPlainText(self.cfg["closed"])
         no.textChanged.connect(lambda: self.save(closed=no.toPlainText()))
@@ -1128,10 +1296,7 @@ class Window(QWidget):
         if found:
             pick = QComboBox()
             pick.setFont(font(13, "Medium"))
-            pick.setStyleSheet(f"QComboBox {{ background: {RAISED}; border: none; border-radius: 10px; padding: 7px 12px; }}"
-                               "QComboBox::drop-down { border: none; width: 26px; }"
-                               f"QComboBox::down-arrow {{ image: url({(main.HERE / 'look' / 'down.png').as_posix()}); width: 12px; }}"
-                               f"QComboBox QAbstractItemView {{ background: {RAISED}; selection-background-color: {LINE}; }}")
+            pick.setStyleSheet(P.pick_style())
             pick.addItems([n.capitalize() for n in found] + ["My default"] * bool(self.cfg["whole_pc"]))
             pick.setCurrentText(self.name.capitalize() or "My default")
             pick.currentTextChanged.connect(lambda n: self.save(browser="default" if n == "My default" else n.lower(), browser_path=""))
@@ -1145,7 +1310,7 @@ class Window(QWidget):
         wake.setFont(font(13, "Medium"))
         wake.setMaxLength(30)
         wake.setFixedWidth(128)
-        wake.setStyleSheet(f"background: {BG}; border: 1px solid {LINE}; border-radius: 10px; padding: 7px 10px;")
+        wake.setStyleSheet(P.box_style("7px 10px"))
 
         def new_wake():
             new = " ".join(wake.text().split())
@@ -1162,7 +1327,7 @@ class Window(QWidget):
         h = row(margins=(0, 11, 0, 11), gap=14)
         w = column(gap=2)
         w.addWidget(Words("Teach it your voice", 14, "Medium"))
-        self.teach_note = Words("If it often misses the wake word, say it 3 times here.", 12, color=DIM)
+        self.teach_note = Words("If it often misses the wake word, say it 3 times here.", 12, color=P.DIM)
         w.addWidget(self.teach_note)
         h.addLayout(w, 1)
         self.teach_button = button("Start", self.teach, "", 13)
@@ -1172,7 +1337,7 @@ class Window(QWidget):
         tab("Rules")
         g = group("Your rules")
         g.setContentsMargins(18, 14, 16, 6)
-        g.addWidget(Words("One per line. It follows them on every page while it works.", 12, color=DIM))
+        g.addWidget(Words("One per line. It follows them on every page while it works.", 12, color=P.DIM))
         g.addSpacing(8)
         self.rules = paper(g, "my_rules.txt", "Always press Skip on a YouTube video")
         line(g, "Between tasks too", "When a button from a rule shows up in the tab it used last, it looks and presses it. "
@@ -1180,14 +1345,14 @@ class Window(QWidget):
 
         g = group("About you")
         g.setContentsMargins(18, 14, 16, 14)
-        g.addWidget(Words("Facts it may use to answer questions about you. No passwords or card numbers.", 12, color=DIM))
+        g.addWidget(Words("Facts it may use to answer questions about you. No passwords or card numbers.", 12, color=P.DIM))
         g.addSpacing(8)
         self.about = paper(g, "about_me.txt", "My favorite game is...")
 
         tab("Keys")
         g = group("Shortcuts")
         note = Words("They work everywhere, also while this window is hidden. Click one, then press the new keys. "
-                     "Backspace removes it.", 12, color=DIM)
+                     "Backspace removes it.", 12, color=P.DIM)
         boxes = {}
 
         def shortcut(name, title):
@@ -1227,7 +1392,7 @@ class Window(QWidget):
                        (lambda: self.pages.setCurrentWidget(self.welcome)) if busy else lambda n=name: self.use_model(n), "", 13)
             b.setEnabled(name != used)
             line(g, m["title"] + ", recommended" * (name == "qwen4"), m["about"] + ("" if here else f" {m['gb']} GB download."), b)
-        self.model_note = Words("", 12, color="#FF9CA1")
+        self.model_note = Words("", 12, color=P.BAD)
         g.addWidget(self.model_note)
         g.addSpacing(8)
         g = group("AI")
@@ -1242,7 +1407,7 @@ class Window(QWidget):
         here = storage.folder(self.cfg)
         g = group("AI files")
         g.setContentsMargins(18, 14, 16, 8)
-        self.move_text = Words(f"{here}\n{storage.size(here):.1f} GB. Keep them on an SSD, a hard disk makes the AI slow.", 12, color=DIM)
+        self.move_text = Words(f"{here}\n{storage.size(here):.1f} GB. Keep them on an SSD, a hard disk makes the AI slow.", 12, color=P.DIM)
         self.move_button = button("Move to another folder", self.pick_folder, "", 13)
         self.move_button.setEnabled(not self.moving)
         g.addWidget(self.move_text)
@@ -1263,12 +1428,12 @@ class Window(QWidget):
 
     def drop_old(self, b, small, name, files):
         """Deletes a model from an earlier version, after a second press."""
-        if b.text() == "Delete":
-            b.setText("Really delete?")
+        if b.text() == say("Delete"):
+            b.setText(say("Really delete?"))
             small.setText("This can't be undone. Press again to delete it.")
             return
         b.setEnabled(False)
-        b.setText("Deleting")
+        b.setText(say("Deleting"))
 
         def work():
             try:
@@ -1284,7 +1449,7 @@ class Window(QWidget):
     def dropped(self, b, small, text):
         try:
             small.setText(text)
-            b.setText("Gone" if text.startswith("Deleted") else "Delete")
+            b.setText(say("Gone" if text.startswith("Deleted") else "Delete"))
             b.setEnabled(not text.startswith("Deleted"))
         except RuntimeError:
             pass                                # the settings were closed
@@ -1496,6 +1661,7 @@ class Window(QWidget):
             self.show_it("talking", "")
 
     def closeEvent(self, e):
+        self.keep_place()
         self.hide()
         self.tray.hide()
         self.server.close()
@@ -1534,17 +1700,27 @@ def delete_ai_files():
     storage.tidy(home)
 
 
+def use_look(cfg):
+    """The design and the accent color from the settings, for everything that is drawn from now on."""
+    metro_, own = cfg["metro"], cfg["accent"].get("metro" if cfg["metro"] else "soft", "")
+    P.set_look(metro_, own)
+    qt = QApplication.instance()
+    qt.setFont(font(14))
+    qt.setStyleSheet(P.STYLE)
+    cfg["pointer_now"] = own or (P.ACCENT if metro_ else cfg.get("pointer", "#FFC400"))
+    cursor.paint(cfg["pointer_now"])
+
+
 def start(make=Window):
     if "--delete-ai-files" in sys.argv:
         delete_ai_files()
         return
     if os.name == "nt" and Path(sys.executable).name.lower().startswith("python"):       # Clickaloud.exe has its own icon
-        import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Clickaloud")
     qt = QApplication(sys.argv[:1])
     load_fonts()
-    qt.setFont(font(14))
-    qt.setStyleSheet(STYLE)
+    cfg = main.load()
+    use_look(cfg)
     qt.setWindowIcon(app_icon())
     qt.setQuitOnLastWindowClosed(False)         # it lives on next to the clock
     lock = QLockFile(str(main.HERE / "app.lock"))
@@ -1559,18 +1735,14 @@ def start(make=Window):
         QMessageBox.information(None, "Clickaloud", "Clickaloud is already open.")
         return
     room = qt.primaryScreen().availableGeometry()
-    wide, bar = 460, 32                         # this window right, the browser left
-    cfg = main.load()
+    wide = 460                                  # this window right, the browser left
     new = storage.from_setup(cfg)
     if new:
         cfg["go"] = not new.pop("bad", False)
         main.save(cfg, **new)
     window = make(cfg, (room.x(), room.y(), room.width() - wide - 4, room.height()))
-    window.setGeometry(room.right() - wide, room.y() + bar, wide, room.height() - bar - 8)
-    if os.name == "nt":                         # a dark title bar to match
-        import ctypes
-        on = ctypes.c_int(1)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(window.winId())), 20, ctypes.byref(on), 4)
+    window.put_place()
+    window.color_frame()
     if "--hidden" not in sys.argv or not window.tray.isSystemTrayAvailable():      # started together with Windows
         window.show()
     qt.exec()

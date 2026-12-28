@@ -8,6 +8,7 @@
 - **It uses your normal programs and any browser**, like Edge, Firefox or LibreWolf, with its own pointer, so your mouse mostly stays yours.
 - **It learns your PC.** It remembers what worked, where things are, and what you told it was wrong.
 - **It follows your rules**, like "always press Skip on a YouTube video".
+- **Two designs, any color.** Round and blue, or black with flat tiles. Pick your accent color in the settings.
 - **You stay in charge.** It asks before it sends, deletes, buys, installs or changes something. One shortcut stops it at once.
 
 Things you can say:
@@ -19,6 +20,10 @@ Things you can say:
 > browser, open Notepad and write a short poem
 
 "browser" is the word that wakes it up. You can pick another one.
+
+The flat design, with any accent color you like:
+
+![The flat black design with tiles next to the chat](docs/flat.png)
 
 ## Be careful with it
 
