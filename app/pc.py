@@ -863,32 +863,42 @@ class PC:
         self.cursor.click()
 
         hosts = ("startmenuexperiencehost", "searchhost", "searchapp", "searchui", "shellexperiencehost")
+        usual = ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "CabinetWClass", "Button", "tooltips_class32", "TaskListThumbnailWnd")
 
-        def is_menu():
-            now = w.user32.GetForegroundWindow()
-            if w.app_of(now) in hosts:
-                return True
-            if w.app_of(now) == "explorer" and now not in was and w.class_of(now) not in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "CabinetWClass"):
-                return True                     # another start menu, like the ones that look like Windows 7
-            h = next((h for h in w.all_windows() if w.app_of(h) in hosts and w.text_of(h)), None)      # it is there, but not in front
-            return bool(h) and w.front(h)
+        def menu():
+            """The open start menu: the one of Windows, or a classic one like StartAllBack, which belongs to the Explorer."""
+            for h in w.all_windows():
+                a, c = w.app_of(h), w.class_of(h)
+                if a in hosts and (h == w.user32.GetForegroundWindow() or w.text_of(h)) or c == "DV2ControlHost" or a == "explorer" and h not in was and c not in usual:
+                    return h
+            return None
+
+        def click_start():
+            """The start button of a classic taskbar is a window of its own."""
+            for h in w.all_windows():
+                x, y, a, b = w.rect_of(h)
+                if w.app_of(h) == "explorer" and w.class_of(h) == "Button" and a > 8 and s["left"] <= x < s["left"] + s["width"] and s["top"] <= y < s["top"] + s["height"]:
+                    w.click(x + a / 2, y + b / 2)
+                    return
         try:
             with w.borrow(None, stopped=self.stopped):      # keeps the menu in front until Enter is pressed
-                tray = w.user32.FindWindowW("Shell_TrayWnd", None)
                 w.user32.AllowSetForegroundWindow(-1)           # the menu may come to the front
-                w.user32.SetForegroundWindow(tray)
-                w.press("win")
-                t0, asked = time.time(), False
-                while not is_menu() and time.time() < t0 + 3:
-                    time.sleep(0.05)
-                    if time.time() > t0 + 1 and not asked:
-                        self.log("hands: after the Windows key: " + (", ".join(f"{w.app_of(h)}/{w.class_of(h)[:40]}" for h in w.all_windows() if h not in was) or "nothing new"))
-                        # a program that runs as administrator swallows the key
-                        asked = True
-                        w.user32.PostMessageW(tray, 0x112, 0xF130, 0)
-                now = w.user32.GetForegroundWindow()
-                self.log(f"hands: start menu: {w.app_of(now)}, {w.class_of(now)}")
-                if not is_menu():               # else the letters would land in some other window
+                tray, here = w.user32.FindWindowW("Shell_TrayWnd", None), None
+                # A program that runs as administrator swallows the Windows key, so there are other ways too. One after the other,
+                # and only while no menu is there, because a second one would close it again.
+                for name, way in (("key", lambda: w.press("win")), ("taskbar", lambda: w.user32.PostMessageW(tray, 0x112, 0xF130, 0)), ("button", click_start)):
+                    try:
+                        way()
+                    except OSError:
+                        continue
+                    end = time.time() + 1.3
+                    while not here and time.time() < end and not self.stopped():
+                        time.sleep(0.05)
+                        here = menu()
+                    if here:
+                        break
+                self.log(f"hands: start menu: {name + ', ' + w.app_of(here) + ', ' + w.class_of(here) if here else 'none'}")
+                if not here or w.user32.GetForegroundWindow() != here and not w.front(here):      # else the letters would land in some other window
                     raise LookupError
                 self.cursor.mode("type")
                 time.sleep(0.25)

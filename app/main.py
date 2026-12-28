@@ -9,7 +9,7 @@ import learned
 import limits
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.9.6 beta"
+VERSION = "0.9.7 beta"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
