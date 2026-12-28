@@ -763,6 +763,14 @@ class PC:
                 best, score = (title, app), s
         return best if score >= 0.74 else None
 
+    def is_site(self, t):
+        """minecraft.net is the website, even if a game called Minecraft is installed. Battle.net is a program, if one has exactly that name."""
+        if not re.match(r"[\w-]+(\.[\w-]+)*\.[a-z]{2,}(:\d+)?([/?#]\S*)?$", t, re.I):
+            return False
+        if re.search(r"\.(exe|lnk|bat|cmd|msi|txt|pdf|docx?|xlsx?|pptx?|csv|json|png|jpe?g|gif|webp|mp[34]|wav|mkv|zip|rar|7z|html?|py|js|md|log|ini)$", t, re.I):
+            return False
+        return not any(re.search(rf"(?<![\w.]){re.escape(t.lower())}(?!\w)", title.lower()) for title, _ in self.menu)
+
     def plan_open(self, text):
         """What open would do: (kind, target, question or '')."""
         t = os.path.expandvars(text.strip().strip("\"'"))
@@ -781,7 +789,7 @@ class PC:
             if limits.closed(real, d):
                 raise Refused("that place is off limits")
             return "path", real, f"Should I run {path.name}?" if path.is_file() and path.suffix.lower() in limits.PROGRAMS else ""
-        if re.match(r"https?://", t, re.I) or re.match(r"[\w-]+(\.[\w-]+)*\.[a-z]{2,}(:\d+)?([/?#]\S*)?$", t, re.I) and not self.find_app(t):
+        if re.match(r"https?://", t, re.I) or self.is_site(t):
             url = t if re.match(r"https?://", t, re.I) else "https://" + t
             if limits.MONEY.search(url.split("?")[0]):
                 raise Refused("money sites are off limits")
