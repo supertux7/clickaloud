@@ -3,7 +3,7 @@ Unicode true
 !include LogicLib.nsh
 !include x64.nsh
 !define NAME "Clickaloud"
-!define VERSION "0.9.4 beta"
+!define VERSION "0.9.5 beta"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clickaloud"
 Name "${NAME}"
 OutFile "${OUT}"
@@ -11,7 +11,7 @@ RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Clickaloud"
 SetCompressor /SOLID lzma
 BrandingText "${NAME} ${VERSION}"
-VIProductVersion "0.9.4.0"
+VIProductVersion "0.9.5.0"
 VIAddVersionKey ProductName "${NAME}"
 VIAddVersionKey FileDescription "${NAME} Setup"
 VIAddVersionKey FileVersion "${VERSION}"
@@ -27,7 +27,7 @@ VIAddVersionKey LegalCopyright ""
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Clickaloud Beta"
-!define MUI_WELCOMEPAGE_TEXT "An AI that uses your PC and your browser for you. Type to it or talk to it. It runs on this PC.$\r$\n$\r$\nIt needs:$\r$\n- Windows 10 or 11, 64-bit$\r$\n- about 32 GB of memory$\r$\n- a graphics card with 8 GB or more$\r$\n- 40 GB of free space, best on an SSD$\r$\n- Brave, Chrome or Chromium$\r$\n$\r$\nSetup gets about 300 MB now. The AI itself is downloaded when you open the app for the first time.$\r$\n$\r$\nUpdating? Your settings and the AI files are kept."
+!define MUI_WELCOMEPAGE_TEXT "An AI that uses your PC and your browser for you. Type to it or talk to it. It runs on this PC.$\r$\n$\r$\nIt needs:$\r$\n- Windows 10 or 11, 64-bit$\r$\n- about 32 GB of memory$\r$\n- a graphics card with 8 GB or more$\r$\n- 40 GB of free space, best on an SSD$\r$\n$\r$\nSetup gets about 300 MB now. The AI itself is downloaded when you open the app for the first time.$\r$\n$\r$\nUpdating? Your settings and the AI files are kept."
 !define MUI_COMPONENTSPAGE_NODESC
 !define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "Done"
 !define MUI_FINISHPAGE_TITLE "Clickaloud is installed"

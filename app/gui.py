@@ -801,6 +801,10 @@ class Window(QWidget):
         return True
 
     def page_pick(self):
+        if not self.name:                       # only the default browser of Windows, so there is nothing to choose
+            self.picked.set()
+            self.page_mic() if not self.cfg["mic"] else self.pages.setCurrentIndex(0)
+            return
         name = self.name.capitalize()
         self.page("Which browser should I use?")
         for title, text, own in (
@@ -810,7 +814,27 @@ class Window(QWidget):
             c = Choice(title, text)
             c.pressed.connect(lambda o=own: self.pick(o))
             self.w.addWidget(c)
+        if self.cfg["whole_pc"]:
+            c = Choice("My default browser", "The one Windows opens links in, like Edge, Firefox or LibreWolf. Also with your logins.")
+            c.pressed.connect(self.pick_default)
+            self.w.addWidget(c)
         self.w.addStretch(3)
+
+    def browser_lines(self, g, line, switch):
+        """The settings that only Brave, Chrome and Chromium have."""
+        line(g, "Use my open browser", "With your tabs and logins. Off means a separate, clean browser.",
+             switch("own_browser", "Use my open browser", True))
+        if self.cfg["whole_pc"]:
+            line(g, "Join the open pages directly", "For your open browser. Better for very long quizzes and needed for rules between tasks. "
+                 "The browser has to allow it, I show you how with your next task.", switch("direct", "Join the open pages directly", True))
+        line(g, "Use my cookies and logins", "Off means a private window in your browser.",
+             switch("use_cookies", "Use my cookies and logins", True))
+        line(g, "Search my history", "So it can find pages you visited before.", switch("use_history", "Search my history", True))
+
+    def pick_default(self):
+        self.save(browser="default")
+        self.name = self.cfg["browser_now"] = self.cfg["browser_exe"] = ""
+        self.pick(True)
 
     def pick(self, own):
         self.save(own_browser=own, chosen=True)
@@ -1003,25 +1027,22 @@ class Window(QWidget):
 
         tab("Browser")
         g = group("Browser")
-        line(g, "Use my open browser", "With your tabs and logins. Off means a separate, clean browser.",
-             switch("own_browser", "Use my open browser", True))
-        if self.cfg["whole_pc"]:
-            line(g, "Join the open pages directly", "For your open browser. Better for very long quizzes and needed for rules between tasks. "
-                 "The browser has to allow it, I show you how with your next task.", switch("direct", "Join the open pages directly", True))
-        line(g, "Use my cookies and logins", "Off means a private window in your browser.",
-             switch("use_cookies", "Use my cookies and logins", True))
-        line(g, "Search my history", "So it can find pages you visited before.", switch("use_history", "Search my history", True))
         found = list(browser.find_browsers())
-        if len(found) > 1:
+        if not self.name:
+            line(g, "Uses your default browser", "The one Windows opens links in, with your tabs and logins." + ("" if found else
+                 " With Brave, Chrome or Chromium installed, I could also use a separate, clean browser."))
+        else:
+            self.browser_lines(g, line, switch)
+        if found:
             pick = QComboBox()
             pick.setFont(font(13, "Medium"))
             pick.setStyleSheet(f"QComboBox {{ background: {RAISED}; border: none; border-radius: 10px; padding: 7px 12px; }}"
                                "QComboBox::drop-down { border: none; width: 26px; }"
                                f"QComboBox::down-arrow {{ image: url({(main.HERE / 'look' / 'down.png').as_posix()}); width: 12px; }}"
                                f"QComboBox QAbstractItemView {{ background: {RAISED}; selection-background-color: {LINE}; }}")
-            pick.addItems([n.capitalize() for n in found])
-            pick.setCurrentText(self.name.capitalize())
-            pick.currentTextChanged.connect(lambda n: self.save(browser=n.lower(), browser_path=""))
+            pick.addItems([n.capitalize() for n in found] + ["My default"] * bool(self.cfg["whole_pc"]))
+            pick.setCurrentText(self.name.capitalize() or "My default")
+            pick.currentTextChanged.connect(lambda n: self.save(browser="default" if n == "My default" else n.lower(), browser_path=""))
             line(g, "Which one", "Counts from the next start.", pick)
 
         tab("Voice")

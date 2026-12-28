@@ -5,7 +5,7 @@
 ![Clickaloud asking before it submits a practice test, and its settings](docs/screenshot.png)
 
 - **It runs on your PC**, with Windows 10 or 11. No account, no monthly fee, no cloud AI.
-- **It uses your normal browser and programs**, with its own pointer, so your mouse mostly stays yours.
+- **It uses your normal programs and any browser**, like Edge, Firefox or LibreWolf, with its own pointer, so your mouse mostly stays yours.
 - **It learns your PC.** It remembers what worked, where things are, and what you told it was wrong.
 - **It follows your rules**, like "always press Skip on a YouTube video".
 - **You stay in charge.** It asks before it sends, deletes, buys, installs or changes something. One shortcut stops it at once.
@@ -39,7 +39,6 @@ It comes without any warranty, see the [license](LICENSE).
 | Memory | about 32 GB |
 | Graphics card | 8 GB or more |
 | Free space | 40 GB, best on an SSD |
-| Browser | Brave, Chrome or Chromium |
 
 ## Install
 

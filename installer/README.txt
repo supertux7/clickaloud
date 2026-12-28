@@ -68,11 +68,13 @@ GOOD TO KNOW
 - It can be wrong, so check anything important.
 
 USING YOUR OPEN BROWSER
-It works in the browser window you have open, with your logins, the way a person would: it reads the window, clicks and types.
+Any browser works. Settings, Browser, "Which one" lets you choose. It works in the browser window you have open, with your
+logins, the way a person would: it reads the window, clicks and types.
 Nothing has to be set up. It stays out of common banks and payment sites, and asks before it sends or buys something.
 Be careful: signed in, the AI acts as you, and a bad web page can try to trick it, so watch it.
-For very long quizzes, and for rules between tasks, Settings has "Join the open pages directly". The browser has to allow that
-once, and the app shows you how. Untick it in the browser when you are done, because other programs could ask to connect too.
+Brave, Chrome and Chromium can do two more things: a separate, clean browser without your logins, and "Join the open pages
+directly", for very long quizzes and for rules between tasks. The browser has to allow that once, and the app shows you how.
+Untick it in the browser when you are done, because other programs could ask to connect too.
 
 IF SOMETHING BREAKS
 Look at log.txt and engine-log.txt in %LOCALAPPDATA%\Clickaloud.

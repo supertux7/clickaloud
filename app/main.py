@@ -9,7 +9,7 @@ import learned
 import limits
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.9.4 beta"
+VERSION = "0.9.5 beta"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
@@ -162,7 +162,7 @@ class App:
     @property
     def by_hand(self):
         """Uses the open browser from the outside like a person, so the browser does not have to be asked for anything."""
-        return bool(self.hands and self.cfg["own_browser"] and not self.cfg["direct"])
+        return bool(self.hands and (self.cfg.get("browser_now") == "" or self.cfg["own_browser"] and not self.cfg["direct"]))
 
     def do_quick(self, action):
         """Back, tabs and scrolling in the open browser, without the AI."""
@@ -377,6 +377,8 @@ class App:
         self.reopen = False
         if self.by_hand:
             return
+        if self.cfg.get("browser_now") == "":
+            raise browser.NeedsSetup("To use your browser I need \"Use the whole PC\", it is in Settings, General. Turn it on and start me again.")
         self.wait_for_setup()
         if self.browser is None or not self.browser.alive():
             if self.browser:
@@ -494,14 +496,15 @@ def save(cfg, **new):
 
 
 def pick_browser(cfg):
-    """Returns (name, path). Raises ValueError with a readable reason."""
+    """Returns (name, path). Both are empty for the browser that Windows opens links in, whatever that is. It then works in its window
+    like a person would. Raises ValueError with a readable reason."""
     if cfg["browser_path"]:                     # for a portable copy
         path = Path(cfg["browser_path"])
         if path.name.lower() not in ("brave.exe", "chrome.exe") or not path.is_file():
             raise ValueError("browser_path in config.json must point to brave.exe or chrome.exe.")
         return cfg["browser"] if cfg["browser"] in browser.BROWSERS else "chromium", str(path)
     found = browser.find_browsers()
-    if not found:
-        raise ValueError("No supported browser was found. Install Brave, Chrome or Chromium first.")
+    if not found or cfg["browser"] == "default":
+        return "", ""
     name = cfg["browser"] if cfg["browser"] in found else next(iter(found))
     return name, found[name]
