@@ -2,8 +2,9 @@ Unicode true
 !include MUI2.nsh
 !include LogicLib.nsh
 !include x64.nsh
+!include nsDialogs.nsh
 !define NAME "Clickaloud"
-!define VERSION "0.9.5 beta"
+!define VERSION "0.9.6 beta"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clickaloud"
 Name "${NAME}"
 OutFile "${OUT}"
@@ -11,7 +12,7 @@ RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Clickaloud"
 SetCompressor /SOLID lzma
 BrandingText "${NAME} ${VERSION}"
-VIProductVersion "0.9.5.0"
+VIProductVersion "0.9.6.0"
 VIAddVersionKey ProductName "${NAME}"
 VIAddVersionKey FileDescription "${NAME} Setup"
 VIAddVersionKey FileVersion "${VERSION}"
@@ -27,7 +28,7 @@ VIAddVersionKey LegalCopyright ""
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Clickaloud Beta"
-!define MUI_WELCOMEPAGE_TEXT "An AI that uses your PC and your browser for you. Type to it or talk to it. It runs on this PC.$\r$\n$\r$\nIt needs:$\r$\n- Windows 10 or 11, 64-bit$\r$\n- about 32 GB of memory$\r$\n- a graphics card with 8 GB or more$\r$\n- 40 GB of free space, best on an SSD$\r$\n$\r$\nSetup gets about 300 MB now. The AI itself is downloaded when you open the app for the first time.$\r$\n$\r$\nUpdating? Your settings and the AI files are kept."
+!define MUI_WELCOMEPAGE_TEXT "An AI that uses your PC and your browser for you. Type to it or talk to it. It runs on this PC.$\r$\n$\r$\nIt needs:$\r$\n- Windows 10 or 11, 64-bit$\r$\n- about 32 GB of memory, or 16 GB with the smaller AI$\r$\n- a graphics card with 8 GB or more$\r$\n- 40 GB of free space, or 12 GB with the smaller AI$\r$\n$\r$\nSetup gets about 300 MB now. The AI itself is downloaded when you open the app for the first time.$\r$\n$\r$\nUpdating? Your settings and the AI files are kept."
 !define MUI_COMPONENTSPAGE_NODESC
 !define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "Done"
 !define MUI_FINISHPAGE_TITLE "Clickaloud is installed"
@@ -36,6 +37,7 @@ VIAddVersionKey LegalCopyright ""
 !define MUI_FINISHPAGE_RUN_TEXT "Open it now"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
+Page custom ChooseAI ChooseAIDone
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -43,6 +45,11 @@ VIAddVersionKey LegalCopyright ""
 !insertmacro MUI_LANGUAGE "English"
 
 Var Shell
+Var Big
+Var Small
+Var Place
+Var Model
+Var Folder
 
 !macro FindShell
   ; Setup is a 32-bit program, but the 64-bit PowerShell is needed
@@ -85,6 +92,63 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+Function ChooseAIDone
+  ${NSD_GetText} $Place $Folder
+  ${NSD_GetState} $Small $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Model "ornith"
+  ${Else}
+    StrCpy $Model "qwen4"
+  ${EndIf}
+FunctionEnd
+
+Function ChooseAI
+  ${If} ${FileExists} "$INSTDIR\config.json"     ; an update keeps its AI, it can be changed in the settings
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Choose the AI" "It is downloaded when you open Clickaloud for the first time."
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateRadioButton} 0 0 100% 12u "Qwen4 35B (recommended)"
+  Pop $Big
+  ${NSD_CreateLabel} 14u 13u 95% 18u "Better and smarter overall. 33 GB download. Best with 32 GB of memory and a graphics card with 8 GB or more."
+  Pop $0
+  ${NSD_CreateRadioButton} 0 38u 100% 12u "Ornith 1.5 9B, 4-bit"
+  Pop $Small
+  ${NSD_CreateLabel} 14u 51u 95% 18u "Smaller and lighter. About 7 GB download, for PCs with 16 GB of memory. Not as smart, so it makes more mistakes."
+  Pop $0
+  ${NSD_CreateLabel} 0 80u 100% 10u "Where to keep the AI files, best on an SSD:"
+  Pop $0
+  ${If} $Folder == ""
+    StrCpy $Folder "$INSTDIR\models"
+  ${EndIf}
+  ${NSD_CreateDirRequest} 0 92u 78% 13u "$Folder"
+  Pop $Place
+  ${NSD_CreateBrowseButton} 80% 91u 20% 15u "Browse..."
+  Pop $0
+  ${NSD_OnClick} $0 PickPlace
+  ${NSD_CreateLabel} 0 112u 100% 18u "You can change both later, in Settings, AI."
+  Pop $0
+  ${If} $Model == "ornith"
+    ${NSD_Check} $Small
+  ${Else}
+    ${NSD_Check} $Big
+  ${EndIf}
+  ${NSD_OnBack} ChooseAIDone            ; also remember it when somebody goes back
+  nsDialogs::Show
+FunctionEnd
+
+Function PickPlace
+  Pop $0
+  ${NSD_GetText} $Place $0
+  nsDialogs::SelectFolderDialog "Choose a folder for the AI files" "$0"
+  Pop $0
+  ${If} $0 != error
+    ${NSD_SetText} $Place "$0"
+  ${EndIf}
+FunctionEnd
+
+
 Section "Clickaloud" main
   SectionIn RO
   !insertmacro FindShell
@@ -98,6 +162,14 @@ Section "Clickaloud" main
   SetOutPath "$INSTDIR\tools"
   File "parts.ps1"
   SetOutPath "$INSTDIR"
+  ${If} $Model != ""
+    ; the app reads this at its first start. The first two bytes make it a Unicode file, for folder names in any language.
+    FileOpen $0 "$INSTDIR\choice.ini" w
+    FileWriteUTF16LE /BOM $0 "[ai]$\r$\n"
+    FileClose $0
+    WriteINIStr "$INSTDIR\choice.ini" "ai" "model" "$Model"
+    WriteINIStr "$INSTDIR\choice.ini" "ai" "folder" "$Folder"
+  ${EndIf}
   DetailPrint "Getting the parts it needs. This takes a few minutes."
   nsExec::ExecToLog '"$Shell" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\parts.ps1" -Target "$INSTDIR"'
   Pop $0
@@ -167,6 +239,7 @@ Section "Uninstall"
     RMDir /r "$INSTDIR\chrome-profile"
     RMDir /r "$INSTDIR\chromium-profile"
     Delete "$INSTDIR\*.json"
+    Delete "$INSTDIR\choice.ini"
     Delete "$INSTDIR\*.txt"
     Delete "$INSTDIR\app.lock"
     Delete "$INSTDIR\*.key"

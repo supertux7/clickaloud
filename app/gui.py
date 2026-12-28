@@ -303,7 +303,7 @@ class Window(QWidget):
         self.setObjectName("root")
         self.setWindowTitle("Clickaloud")
         self.setMinimumSize(390, 520)
-        self.moving, self.move_text, self.taken, self.look = False, None, set(), None
+        self.moving, self.move_text, self.taken, self.look, self.changing = False, None, set(), None, ""
         self.build()
         self.make_tray()
         self.came.connect(self.handle)
@@ -535,6 +535,12 @@ class Window(QWidget):
             self.page_get()
         elif kind == "get failed":
             self.page_get(text)
+        elif kind == "model here":
+            self.take_model(text)
+        elif kind == "model failed":
+            self.changing, self.getting = "", None
+            self.open_settings()
+            self.model_note.setText(text)
         elif kind == "got":
             self.show_get(text)
         elif kind == "pick":
@@ -707,18 +713,26 @@ class Window(QWidget):
         """Everything it needs is downloaded here, with a bar, and goes on where it was if it gets interrupted."""
         here = storage.folder(self.cfg)
         room = storage.free(here)
-        logo = self.page("One big download, then it's yours", "The AI runs on this PC, so it has to be here. It's about 33 GB, one time only. "
-                                                              "After that the AI thinks only on this PC, there is no account and no monthly fee.")
+        now = engine.picked(self.cfg)
+        gb = engine.MODELS[now]["gb"] + 1
+        if self.cfg.pop("go", False) and not problem and room > gb + 2:      # it was all chosen in Setup already
+            self.begin_get()
+            return
+        logo = self.page("One big download, then it's yours", "The AI runs on this PC, so it has to be here. No account and no monthly fee.")
         logo.set_mode("rest")
+        for name, m in engine.MODELS.items():
+            c = Choice(m["title"] + (", recommended" if name == "qwen4" else ""), f"{m['about']} {m['gb']} GB download.", name == now)
+            c.pressed.connect(lambda n=name: (self.save(want=n, model=""), self.page_get()))
+            self.w.addWidget(c)
         f = QFrame(objectName="card")
         v = column(f, (18, 15, 18, 16), 9)
         self.w.addWidget(f)
-        self.where = Words(f"Goes in {here}\n{room:.0f} GB free there" + ("" if room > 40 else ". That is not enough, pick another place." if room < 34 else ""),
+        self.where = Words(f"Goes in {here}\n{room:.0f} GB free there" + ("" if room >= gb else ". That is not enough, pick another place."),
                            13, color=DIM)
         v.addWidget(Words("Where to keep it", 14, "Medium"))
         v.addWidget(self.where)
         v.addWidget(button("Pick another folder", self.pick_first, "", 13), 0, Qt.AlignLeft)
-        self.w.addWidget(Words("Use an SSD. On a hard disk the AI is slow.", 12, color=DIM))
+        self.w.addWidget(Words("Use an SSD. You can change the AI and the folder later in Settings.", 12, color=DIM))
         if problem:
             self.w.addWidget(Words(problem, 13, color="#FF9CA1"))
         go = button("Try again" if problem else "Download", self.begin_get, "main", 15)
@@ -737,8 +751,11 @@ class Window(QWidget):
             except storage.Problem as e:
                 self.page_get(str(e))
 
-    def begin_get(self):
-        logo = self.page("Getting the AI", "You can keep using your PC. If you close this or lose the internet, it goes on from there next time.")
+    def begin_get(self, change=""):
+        """change: the name of an AI that is added later, from the settings."""
+        logo = self.page(f"Getting {engine.MODELS[change]['title']}" if change else "Getting the AI",
+                         f"It goes in {storage.folder(self.cfg)}. " * bool(change) +
+                         "You can keep using your PC. If you close this or lose the internet, it goes on from there next time.")
         logo.set_mode("think")
         f = QFrame(objectName="card")
         v = column(f, (18, 16, 18, 17), 10)
@@ -746,14 +763,66 @@ class Window(QWidget):
         self.get_title, self.get_bar, self.get_text = Words("Starting", 15, "Semi"), Bar(), Words("", 13, color=DIM)
         for x in (self.get_title, self.get_bar, self.get_text):
             v.addWidget(x)
+        if change:
+            self.w.addWidget(button("Cancel", engine.HOLD.set, "", 14), 0, Qt.AlignLeft)
         self.w.addStretch(3)
         self.getting = []                       # (time, GB) for the speed
-        self.start_get.set()
+        if not change:
+            self.start_get.set()
+
+    # ---- another AI, from the settings ----
+    def use_model(self, name):
+        """Changes to another AI. Downloads it first if it is not here yet, and keeps the old one until the new one is complete."""
+        if self.busy or self.moving or self.changing:
+            self.model_note.setText("One moment, something else is still running. Stop the task first.")
+            return
+        new = {**self.cfg, "model": name}
+        if engine.complete(new):
+            self.take_model(name)
+            return
+        room, gb = storage.free(storage.folder(self.cfg)), engine.MODELS[name]["gb"] + 1
+        if room < gb:
+            self.model_note.setText(f"That needs {gb} GB, but only {room:.0f} GB are free there. Move the AI files to another folder first, or delete something.")
+            return
+        self.changing = name
+        engine.HOLD.clear()
+        self.begin_get(name)
+
+        def work():
+            try:
+                engine.get_all(new, lambda t, end="": self.show_it("got", t))
+                self.show_it("model here", name)
+            except (engine.Problem, storage.Problem) as e:
+                self.show_it("model failed", str(e))
+            except Exception as e:
+                log(traceback.format_exc())
+                self.show_it("model failed", f"The download stopped: {e}"[:260])
+        threading.Thread(target=work, daemon=True).start()
+
+    def take_model(self, name):
+        self.changing, self.getting = "", None
+        self.save(model=name, want=name, way="", look_s=None, slots=None)
+        self.model.setText(f"{self.engine.title}, on this PC")
+        self.pages.setCurrentIndex(0)
+
+        def work():
+            while self.busy:                    # a task that was started during the download
+                time.sleep(0.5)
+            with self.engine.lock:
+                self.engine.stop()
+            self.wake_engine()
+        threading.Thread(target=work, daemon=True).start()
 
     def show_get(self, text):
         """One line from the download: a new part, or how far it is."""
         if self.getting is None:
             return
+        try:
+            self.draw_get(text)
+        except RuntimeError:
+            pass                                # another page is there now
+
+    def draw_get(self, text):
         m = re.search(r"([\d.]+) of ([\d.]+) GB", text)
         if not m:
             if text.strip():
@@ -1126,6 +1195,18 @@ class Window(QWidget):
         g.addSpacing(10)
 
         tab("AI")
+        g = group("Which AI")
+        used = engine.picked(self.cfg)
+        for name, m in engine.MODELS.items():
+            here = name == used or engine.complete({**self.cfg, "model": name})
+            busy = name == self.changing        # it is being downloaded right now
+            b = button("In use" if name == used else "Show" if busy else "Use it" if here else "Download",
+                       (lambda: self.pages.setCurrentWidget(self.welcome)) if busy else lambda n=name: self.use_model(n), "", 13)
+            b.setEnabled(name != used)
+            line(g, m["title"] + ", recommended" * (name == "qwen4"), m["about"] + ("" if here else f" {m['gb']} GB download."), b)
+        self.model_note = Words("", 12, color="#FF9CA1")
+        g.addWidget(self.model_note)
+        g.addSpacing(8)
         g = group("AI")
         line(g, "Screenshot at every step", "Sees more, but slower. Off means it only looks when a task needs it or something did not work.",
              switch("every_picture", "Screenshot at every step"))
@@ -1145,8 +1226,9 @@ class Window(QWidget):
         g.addSpacing(10)
         g.addWidget(self.move_button, 0, Qt.AlignLeft)
         g.addSpacing(6)
-        for name, gb, files in storage.old_models(self.cfg):
-            text = f"{gb:.1f} GB, not used any more." + ("" if files else " Keep it if another program uses it too.")
+        old = [(*x, "downloaded, but not in use") for x in storage.spare_models(self.cfg) if not self.changing] + [(*x, "not used any more") for x in storage.old_models(self.cfg)]
+        for name, gb, files, why in old:
+            text = f"{gb:.1f} GB, {why}." + ("" if files else " Keep it if another program uses it too.")
             b = button("Delete", lambda: None, "", 13)
             small = line(g, name, text, b)
             b.clicked.connect(lambda _=0, w=(b, small, name, files): self.drop_old(*w))
@@ -1207,7 +1289,7 @@ class Window(QWidget):
         self.teach_button.setEnabled(True)
 
     def speed_test(self):
-        if self.busy or self.moving or self.trouble:
+        if self.busy or self.moving or self.changing or self.trouble:
             return
         self.close_settings()
         threading.Thread(target=self.wake_engine, args=(True,), daemon=True).start()
@@ -1215,7 +1297,7 @@ class Window(QWidget):
     def pick_folder(self):
         old = storage.folder(self.cfg)
         picked = QFileDialog.getExistingDirectory(self, "Choose a folder for the AI files", str(old.parent))
-        if not picked or self.moving:
+        if not picked or self.moving or self.changing:
             return
         new = storage.inside(picked)
         if storage.same(new, old):
@@ -1455,7 +1537,12 @@ def start(make=Window):
         return
     room = qt.primaryScreen().availableGeometry()
     wide, bar = 460, 32                         # this window right, the browser left
-    window = make({**main.load()}, (room.x(), room.y(), room.width() - wide - 4, room.height()))
+    cfg = main.load()
+    new = storage.from_setup(cfg)
+    if new:
+        cfg["go"] = not new.pop("bad", False)
+        main.save(cfg, **new)
+    window = make(cfg, (room.x(), room.y(), room.width() - wide - 4, room.height()))
     window.setGeometry(room.right() - wide, room.y() + bar, wide, room.height() - bar - 8)
     if os.name == "nt":                         # a dark title bar to match
         import ctypes

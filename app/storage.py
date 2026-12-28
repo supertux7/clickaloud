@@ -1,5 +1,5 @@
 """Where the models are kept, and moving them to another folder or drive."""
-import json, os, shutil, subprocess, sys, time, urllib.request
+import json, os, re, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -112,6 +112,45 @@ def remove(old, files):
             left += 1
     tidy(old)
     return left
+
+
+def spare_models(cfg):
+    """[(title, GB, files)] of the AIs that are downloaded but not in use."""
+    import engine
+    out = []
+    for name, m in engine.MODELS.items():
+        files = [f for f in (folder(cfg) / "brain" / name).rglob("*") if f.is_file()]
+        if files and name != engine.picked(cfg):
+            out.append((m["title"], sum(f.stat().st_size for f in files) / 1e9, files))
+    return out
+
+
+def from_setup(cfg):
+    """What was chosen in Setup.exe: {"want": the AI, "models": the folder}. Only for the very first start."""
+    import configparser
+
+    import engine
+    note = HERE / "choice.ini"
+    if not note.exists():
+        return {}
+    c, new = configparser.ConfigParser(interpolation=None), {}
+    try:
+        raw = note.read_bytes()
+        c.read_string(raw.decode("utf-16" if raw[:2] == b"\xff\xfe" else "mbcs" if os.name == "nt" else "utf-8"))
+        want, place = c.get("ai", "model", fallback=""), c.get("ai", "folder", fallback="").strip()
+        note.unlink()
+        if cfg.get("model"):
+            return {}
+        if want in engine.MODELS:
+            new["want"] = want
+        if place and re.match(r"[a-z]:[\\/]|/", place, re.I):
+            p = inside(place)
+            if not same(p, HERE / "models"):
+                prepare(folder(cfg), p)
+                new["models"] = str(p)
+    except (OSError, UnicodeError, configparser.Error, Problem):
+        new["bad"] = True                       # then the first page asks again
+    return new
 
 
 def tidy(root):

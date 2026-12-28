@@ -34,6 +34,7 @@ QFrame#composer {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 
 QFrame#composer[focus="true"] {{ border-color: #5B6CB4; }}
 QFrame#field {{ background: {BG}; border: 1px solid {LINE}; border-radius: 10px; }}
 QFrame#choice {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 16px; }}
+QFrame#choice[on="true"] {{ background: {RAISED}; border: 2px solid {YELLOW}; }}
 QFrame#choice:hover {{ background: {RAISED}; border-color: #5B6CB4; }}
 QPushButton {{ background: {RAISED}; border: none; border-radius: 11px; padding: 9px 16px; }}
 QPushButton:hover {{ background: {LINE}; }} QPushButton:pressed {{ background: {SURF}; }}
@@ -436,9 +437,10 @@ class Choice(QFrame):
     """A big card you can press."""
     pressed = Signal()
 
-    def __init__(self, title, text):
+    def __init__(self, title, text, on=False):
         super().__init__()
         self.setObjectName("choice")
+        self.setProperty("on", on)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleName(title)

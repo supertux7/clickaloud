@@ -1,20 +1,21 @@
 CLICKALOUD
 
 An AI that uses your browser and the rest of your PC for you. Type to it or talk to it.
-It runs Qwen4 35B on this PC. Websites still see normal visits.
+It runs Qwen4 35B or Ornith 1.5 9B on this PC. Websites still see normal visits.
 
 INSTALL
 1. Open ClickaloudSetup.exe. Windows warns because the file is not signed: More info, Run anyway.
 2. Setup makes the start menu entry and, if you like, one on the desktop.
-3. Open Clickaloud. The first time it asks where to keep the AI and downloads it, about 33 GB. If the internet stops,
-   it goes on from there.
+3. Choose the AI and the folder for it. Qwen4 35B is better and smarter overall, 33 GB. Ornith 1.5 9B is smaller and lighter,
+   about 7 GB, for PCs with 16 GB of memory, but it makes more mistakes.
+4. Open Clickaloud. The first time it downloads the AI. If the internet stops, it goes on from there.
 Updating: just run the new Setup. Your settings, the AI files and what it learned are kept.
 
 HOW GOOD AND HOW FAST
 It shares the work between the graphics card (8 GB or more) and normal memory (32 GB or more).
 It uses a preset that fits the graphics card, so there is nothing to set up. Close games before you use it.
 If it feels slow, Settings, "Speed test" tries other setups and keeps the fastest. That takes about 5 minutes.
-You can move the AI files later in Settings, "AI". Models from earlier versions can be deleted there too.
+In Settings, "AI", you can change to the other AI, delete the one you do not use, and move the AI files. Models from earlier versions can be deleted there too.
 
 USING IT
 Type in the box and press Enter. Shift+Enter makes a new line.
@@ -83,5 +84,5 @@ REMOVE
 Windows settings, Installed apps, Clickaloud, Uninstall. It asks if the AI files, settings and learned things should go too.
 
 CREDITS
-Qwen4 35B by Qwen (Apache 2.0), packed by Unsloth. llama.cpp (MIT). Speech by sherpa-onnx, Parakeet and Kokoro.
+Qwen4 35B by Qwen (Apache 2.0), packed by Unsloth. Ornith 1.5 9B by Ornith AI (MIT), packed by bartowski. llama.cpp (MIT). Speech by sherpa-onnx, Parakeet and Kokoro.
 Font: Figtree (SIL Open Font License, in the folder look).

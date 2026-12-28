@@ -36,15 +36,22 @@ It comes without any warranty, see the [license](LICENSE).
 | | |
 |---|---|
 | Windows | 10 or 11, 64-bit |
-| Memory | about 32 GB |
+| Memory | about 32 GB, or 16 GB with the smaller AI |
 | Graphics card | 8 GB or more |
-| Free space | 40 GB, best on an SSD |
+| Free space | 40 GB, or 12 GB with the smaller AI, best on an SSD |
 
 ## Install
 
 1. Download `ClickaloudSetup.exe` from the [Releases](../../releases) page and open it.
 2. Windows warns about it, because the file is not signed yet. Choose **More info**, then **Run anyway**. If you would rather not trust a file, you can read the code here and [build it yourself](#build-it-yourself).
-3. Open Clickaloud. The first time it downloads the AI, about 33 GB.
+3. Setup asks which AI you want and where to keep it. The first time you open Clickaloud, it downloads that.
+
+| AI | Download | |
+|---|---|---|
+| **Qwen4 35B** (recommended) | 33 GB | Better and smarter overall |
+| Ornith 1.5 9B, 4-bit | about 7 GB | Smaller and lighter, but makes more mistakes |
+
+You can change the AI or move the files later, in Settings, AI.
 
 To update, run the new Setup. Your settings and the AI files are kept. To remove it, use Installed apps in the Windows settings.
 
@@ -78,7 +85,7 @@ Open an [issue](../../issues) and say what you asked for and what it did. `log.t
 
 ## Credits
 
-- AI: [Qwen4 35B](https://huggingface.co/Qwen) by Qwen (Apache 2.0), packed by [Unsloth](https://huggingface.co/unsloth), run by [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT)
+- AI: [Qwen4 35B](https://huggingface.co/Qwen) by Qwen (Apache 2.0), packed by [Unsloth](https://huggingface.co/unsloth), or [Ornith 1.5 9B](https://huggingface.co/bartowski/Ornith-1.5-9B-GGUF) by Ornith AI (MIT), packed by bartowski, run by [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT)
 - Speech: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0), with the Parakeet TDT 0.6B v2 model by NVIDIA (CC BY 4.0) and the Kokoro voices (Apache 2.0)
 - Window: Qt for Python (LGPL). Browser control: Playwright (Apache 2.0)
 - Font: Figtree (SIL Open Font License)

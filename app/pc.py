@@ -817,6 +817,10 @@ class PC:
         self.arrive(kind, what, before, front, old)
         if not self.target:
             return "started it, but no window showed up yet"
+        if kind == "url":                       # until the page has a name, like "YouTube - Chromium" instead of "Chromium"
+            end = time.time() + 4
+            while time.time() < end and not self.stopped() and not re.search(r"\S [-\u2014] \S", w.text_of(self.target)):
+                time.sleep(0.1)
         self.settle(0.3, 5)
         if self.info(self.target)["closed"]:
             self.target = None
@@ -854,15 +858,18 @@ class PC:
         before = {x["hwnd"] for x in self.windows()}
         front = w.user32.GetForegroundWindow()
         old = w.text_of(front)
-        s = w.screens()[0]
+        s, was = w.screens()[0], set(w.all_windows())
         self.cursor.glide(s["left"] + s["width"] / 2, s["top"] + s["height"] - 24)
         self.cursor.click()
 
         hosts = ("startmenuexperiencehost", "searchhost", "searchapp", "searchui", "shellexperiencehost")
 
         def is_menu():
-            if w.app_of(w.user32.GetForegroundWindow()) in hosts:
+            now = w.user32.GetForegroundWindow()
+            if w.app_of(now) in hosts:
                 return True
+            if w.app_of(now) == "explorer" and now not in was and w.class_of(now) not in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "CabinetWClass"):
+                return True                     # another start menu, like the ones that look like Windows 7
             h = next((h for h in w.all_windows() if w.app_of(h) in hosts and w.text_of(h)), None)      # it is there, but not in front
             return bool(h) and w.front(h)
         try:
@@ -874,7 +881,9 @@ class PC:
                 t0, asked = time.time(), False
                 while not is_menu() and time.time() < t0 + 3:
                     time.sleep(0.05)
-                    if time.time() > t0 + 1 and not asked:      # a program that runs as administrator swallows the key
+                    if time.time() > t0 + 1 and not asked:
+                        self.log("hands: after the Windows key: " + (", ".join(f"{w.app_of(h)}/{w.class_of(h)[:40]}" for h in w.all_windows() if h not in was) or "nothing new"))
+                        # a program that runs as administrator swallows the key
                         asked = True
                         w.user32.PostMessageW(tray, 0x112, 0xF130, 0)
                 now = w.user32.GetForegroundWindow()

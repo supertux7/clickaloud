@@ -16,7 +16,12 @@ ENGINES = {                                     # name: [(file, checksum)]
     "vulkan": [(f"llama-{BUILD}-bin-win-vulkan-x64.zip", "a8850b42cdcea9f407c748c1dad116472f9f862d83491ec6a60a15cc4ca5cac5")],
     "cuda": [(f"llama-{BUILD}-bin-win-cuda-12.4-x64.zip", "cd9439caa2ff21064eea6804a6337fdd86ed92626435ba5e2627ce287311c473"),
              ("cudart-llama-bin-win-cuda-12.4-x64.zip", "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6")]}
-TITLE, REPO, VERSION = "Qwen4 35B", "unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ4_XS"
+# The AIs to choose from, both in 4 bits. gb: the download. needs: GB of memory of PC and card together.
+MODELS = {
+    "qwen4": {"title": "Qwen4 35B", "repo": "unsloth/Qwen4-35B-A3B-GGUF", "version": "UD-IQ4_XS", "gb": 33, "needs": 30, "moe": True,
+              "about": "Better and smarter overall. Best with 32 GB of memory."},
+    "ornith": {"title": "Ornith 1.5 9B", "repo": "bartowski/Ornith-1.5-9B-GGUF", "version": "Q4_K_M", "small": "IQ4_XS", "gb": 7, "needs": 14, "moe": False,
+               "about": "Smaller and lighter, for 16 GB of memory. Makes more mistakes."}}
 BUILT_IN = re.compile(r"(UHD|Iris.*|HD) Graphics|Radeon(\(TM\))? Graphics|Radeon(\(TM\))? \d{3}M\b|"
                       r"Vega \d+ Graphics|Arc\(TM\) Graphics|llvmpipe|Basic Render", re.I)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -26,9 +31,14 @@ class Problem(Exception):
     """Something the user has to know about, in plain words."""
 
 
+def picked(cfg):
+    """The name of the AI in use, or the one that was chosen if nothing is downloaded yet."""
+    return next((m for m in (cfg.get("model"), cfg.get("want")) if m in MODELS), "qwen4")
+
+
 # ---- the graphics card ----
 def brain(cfg):
-    return storage.folder(cfg) / "brain"
+    return storage.folder(cfg) / "brain" / picked(cfg)
 
 
 def server_file(cfg, kind=None):
@@ -115,8 +125,8 @@ def fetch(url, dest, size=None, sha=None, say=print, before=0, whole=0):
                 with open(part, "ab" if have else "wb") as f:
                     last = 0.0
                     while chunk := r.read(1 << 20):
-                        if QUIT.is_set():
-                            raise Problem("The app is closing.")
+                        if QUIT.is_set() or HOLD.is_set():
+                            raise Problem("The app is closing." if QUIT.is_set() else "Stopped. It goes on from here next time.")
                         f.write(chunk)
                         have += len(chunk)
                         tries = 0
@@ -147,10 +157,10 @@ def fetch(url, dest, size=None, sha=None, say=print, before=0, whole=0):
     part.replace(dest)
 
 
-def choose(files):
+def choose(files, version):
     """The model's files (it comes in parts) and the part that lets it see, from the list on the site."""
-    found = [f for f in files if re.search(rf"-{VERSION}([-.])", f["path"].split("/")[-1]) and f["path"].endswith(".gguf")
-             and f["path"].rpartition("/")[0] in ("", VERSION) and "mmproj" not in f["path"].lower()]
+    found = [f for f in files if re.search(rf"-{version}([-.])", f["path"].split("/")[-1]) and f["path"].endswith(".gguf")
+             and f["path"].rpartition("/")[0] in ("", version) and "mmproj" not in f["path"].lower()]
     newest = [f for f in found if "v2" in f["path"].lower()] or found
     split = [f for f in newest if "-of-" in f["path"]]
     parts = sorted(split, key=lambda f: f["path"]) if split else newest[:1]
@@ -197,28 +207,31 @@ def download(cfg, say=print):
     else:
         say("No usable graphics card was found, so it would run on the processor, very slowly. "
             "Installing the newest graphics driver often fixes this.")
-    if memory() + (card[2] if card else 0) < 30:
-        say(f"{TITLE} wants about 32 GB of normal memory. This PC has less, so it will be slow.")
-    here = brain(cfg) / "qwen4"
+    name = picked(cfg)
+    m = MODELS[name]
+    version = m["version"] if "small" not in m or not card or card[2] >= 10 else m["small"]      # so all of it fits on a card with 8 GB
+    if memory() + (card[2] if card else 0) < m["needs"]:
+        say(f"{m['title']} wants more memory than this PC has, so it will be slow.")
+    here = brain(cfg)
     here.mkdir(parents=True, exist_ok=True)
-    keep = {"model": "qwen4", "engine_kind": kind}
+    keep = {"model": name, "engine_kind": kind}
     try:
-        with urllib.request.urlopen(f"{SITE}/api/models/{REPO}/tree/main?recursive=true", timeout=60) as r:
-            parts, eyes = choose(json.load(r))
+        with urllib.request.urlopen(f"{SITE}/api/models/{m['repo']}/tree/main?recursive=true", timeout=60) as r:
+            parts, eyes = choose(json.load(r), version)
     except (OSError, ValueError) as e:
         if (here / "brain.json").exists():
             say("Could not check for the AI online, using the one that is already here.")
             return keep
         raise Problem(f"huggingface.co could not be reached ({e}).") from None
     if not parts or not eyes:
-        raise Problem(f"The AI files were not found at {SITE}/{REPO}.")
-    say(f"Getting {TITLE}: {sum(f['size'] for f in parts + [eyes]) / 1e9:.1f} GB")
+        raise Problem(f"The AI files were not found at {SITE}/{m['repo']}.")
+    say(f"Getting {m['title']}: {sum(f['size'] for f in parts + [eyes]) / 1e9:.1f} GB")
     done, whole = 0, sum(f["size"] for f in parts + [eyes])
     for f in [eyes] + parts:
-        fetch(f"{SITE}/{REPO}/resolve/main/{f['path']}", here / Path(f["path"]).name, f["size"],
+        fetch(f"{SITE}/{m['repo']}/resolve/main/{f['path']}", here / Path(f["path"]).name, f["size"],
               (f.get("lfs") or {}).get("oid"), say, done, whole)
         done += f["size"]
-    (here / "brain.json").write_text(json.dumps({"model": Path(parts[0]["path"]).name, "eyes": eyes["path"], "version": VERSION,
+    (here / "brain.json").write_text(json.dumps({"model": Path(parts[0]["path"]).name, "eyes": eyes["path"], "version": version,
                                                  "parts": [Path(f["path"]).name for f in parts]}), encoding="utf-8")
     return keep
 
@@ -226,7 +239,7 @@ def download(cfg, say=print):
 def complete(cfg):
     """Is everything here that it needs to run?"""
     import get_models
-    here = brain(cfg) / "qwen4"
+    here = brain(cfg)
     try:
         info = json.loads((here / "brain.json").read_text(encoding="utf-8"))
         files = [here / info["model"], here / info["eyes"]] + [here / f for f in info["parts"]]
@@ -237,10 +250,10 @@ def complete(cfg):
 
 # ---- running ----
 SPARE = ("slow", "plain", "eyes on the processor")      # only tried on PCs where nothing better works
-QUIT, RUNNING = threading.Event(), []
+QUIT, HOLD, RUNNING = threading.Event(), threading.Event(), []      # HOLD only stops a download
 
 
-def ways(cards=(), hidden=()):
+def ways(cards=(), hidden=(), moe=True):
     """Different ways to run the model, the preset for this card first. The speed test in the settings can pick another one.
     Every look has to read a picture and a page. For each piece, all experts that are not on a card get copied to it, so:
     as many as possible on the cards, the others in pinned memory (load mode none), and few big pieces (-ub 2048)."""
@@ -259,6 +272,12 @@ def ways(cards=(), hidden=()):
     eyes = 1000                                 # the engine reserves room for the picture part, but by device number, not by list
     out = []
     second = next((i for i, c in enumerate(cards) if i and not BUILT_IN.search(c[1]) and c[2] > 5.5 and c[3] * 1024 - hidden[i] > 3500), 0)
+    if not moe:                                 # a small model that is used as a whole. What does not fit on the card runs on the processor
+        room = int(re.search(r"\d+$", cards[0][0])[0])
+        fit = lambda n: one + ["--fit-target", str(n + (eyes if room else 0)), "-b", "2048", "-ub", "1024"]
+        return [("one card", fit(keep)), ("one card roomy", fit(keep + 1500)), ("eyes apart", fit(keep) + ["--no-mmproj-offload"]),
+                ("guessing", fit(keep) + guess(3)), ("slow", one + ["--fit", "off", "-ngl", "0"]),
+                ("plain", see + ["--device", "none"]), ("eyes on the processor", see + ["--device", "none", "--no-mmproj-offload"])]
     if second:                                  # the main card comes last, so what does not fit gets copied to the faster one
         a, b = hidden[second] + 700, keep + (eyes if spot != 1 else 0)
         out.append(("two cards", see + ["--device", f"{cards[second][0]},{main}", "--mmproj-device", main, "--fit-target",
@@ -293,7 +312,11 @@ class Engine:
         self.cfg, self.proc, self.port, self.key = cfg, None, 0, ""
         self.log_file = log or HERE / "engine-log.txt"
         self.lock, self.way, self.card, self.speed, self.version = threading.RLock(), None, None, {}, ""
-        self.title, self.testing = TITLE, False
+        self.testing = False
+
+    @property
+    def title(self):
+        return MODELS[picked(self.cfg)]["title"]
 
     def alive(self):
         return bool(self.proc and self.proc.poll() is None)
@@ -315,7 +338,7 @@ class Engine:
                 raise Problem(f"The AI files should be in {root}, but that folder is not there. If it is on another drive, "
                               "plug it in or unlock it, then start me again.")
             try:
-                here = brain(self.cfg) / "qwen4"
+                here = brain(self.cfg)
                 info = json.loads((here / "brain.json").read_text(encoding="utf-8"))
                 files = [here / info["model"], here / info["eyes"]] + [here / f for f in info["parts"][1:]]
                 self.version = info["version"]
@@ -327,7 +350,7 @@ class Engine:
             free_ollama()
             cards = find_cards(self.cfg)
             self.card = cards[0] if cards else None
-            every = ways(cards, hidden_use(cards))
+            every = ways(cards, hidden_use(cards), MODELS[picked(self.cfg)]["moe"])
             known = [w for w in every if w[0] == self.cfg.get("way")]
             for name, extra in [w for w in every if w[0] == only] or known + [w for w in every if w not in known]:
                 say("Waking up the AI...")
@@ -495,7 +518,7 @@ def try_it(cfg, say=print):
     cards = find_cards(cfg)
     hidden, results, why = hidden_use(cards), [], ""
     notes = [time.strftime("%Y-%m-%d %H:%M"), f"cards {cards}", f"held by other programs, MiB: {hidden}"]
-    every = ways(cards, hidden)
+    every = ways(cards, hidden, MODELS[picked(cfg)]["moe"])
     for i, (name, _) in enumerate(every):
         best = min(results)[0] if results else 99
         if QUIT.is_set() or results and name in SPARE:
