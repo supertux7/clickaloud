@@ -82,7 +82,7 @@ On Linux with `nsis` and `gcc-mingw-w64`:
 bash installer/build.sh
 ```
 
-That makes `ClickaloudSetup.exe`. The app is plain Python in [`app`](app), and `gui.py` starts it.
+That makes `ClickaloudSetup-VERSION.exe`. The app is plain Python in [`app`](app), and `gui.py` starts it.
 
 ## Found a problem?
 
