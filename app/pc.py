@@ -25,6 +25,7 @@ PATTERN = {"press": (10000, "IUIAutomationInvokePattern"), "toggle": (10015, "IU
            "scroll": (10004, "IUIAutomationScrollPattern"), "show": (10017, "IUIAutomationScrollItemPattern"),
            "default": (10018, "IUIAutomationLegacyIAccessiblePattern")}
 POPUPS = {"#32768", "Xaml_WindowedPopupClass", "DropDown", "ComboLBox", "ToolbarWindow32"}
+VIDEO = re.compile(r"\b\d+ (second|minute|hour)s?\W*$", re.I)      # links to videos end with how long they are
 BROWSERS = {"chrome", "chromium", "brave", "msedge", "firefox", "librewolf", "opera", "vivaldi", "zen", "waterfox"}
 DEAF = ("Chrome_WidgetWin", "MozillaWindowClass", "UnityWndClass", "SDL_app", "GLFW", "UnrealWindow", "ApplicationFrameWindow", "CoreWindow", "SunAwt",
         "LWJGL", "WinUIDesktop", "CabinetWClass", "Qt")       # these ignore clicks that are only sent as a message
@@ -305,6 +306,8 @@ class PC:
                 role = None                     # the web page itself, not a place to type
             if not role and kind in MAYBE and (can["press"] or can["toggle"] or can["select"]) and (name or kind == 50006):
                 role = MAYBE[kind]
+            if role == "link" and win["app"] in BROWSERS and VIDEO.search(name):
+                role = "video"
             if not role and kind == GROUP and lines_in and can["value"] and win["app"] in BROWSERS:
                 role = "text box"
             if role and len(self.items) < 130 and size < 5200:
@@ -484,6 +487,12 @@ class PC:
                 return
             old = new
 
+    def loaded(self, scene):
+        """Is there something on the web page yet, or is it still empty?"""
+        if not scene["win"] or scene["win"]["app"] not in BROWSERS or "-- the web page" not in scene["lines"]:
+            return scene["items"] > 3 or not self.in_browser()
+        return len(scene["lines"]) - scene["lines"].index("-- the web page") > 6
+
     def follow(self, before):
         """If something new opened, go on in there."""
         for x in self.windows():
@@ -581,6 +590,7 @@ class PC:
         self.cursor.mode("type")
         try:
             whole = it["role"] == "document"     # a page of writing: add at the cursor, never replace everything
+            was = self.text_in(it["el"]) if whole else ""
             if not enter and not whole and it["can"]["value"] and not it["readonly"]:
                 p = self.use(it, "value")
                 if p:
@@ -613,7 +623,15 @@ class PC:
                     w.press("enter")
             if whole:
                 time.sleep(0.15)
-                now = self.text_in(it["el"])
+                now, same = self.text_in(it["el"]), lambda t: re.sub(r"\W+", "", t)[:250]
+                if now and not was.strip() and same(text) != same(now) and len(text) < 3000:       # letters got lost or came twice
+                    self.log("hands: it did not arrive as it was written, once more")
+                    with w.borrow(self.target, stopped=self.stopped):
+                        w.press("ctrl+a")
+                        w.press("backspace")
+                        w.paste(text) or w.write(text, line)
+                    time.sleep(0.2)
+                    now = self.text_in(it["el"])
                 return f"it now contains \"{tidy(now, 200)}\"" if now else "with the keyboard"
             return "with the keyboard"
         finally:
@@ -632,6 +650,9 @@ class PC:
         h = (self.order[n - 1] if 0 < n <= len(getattr(self, "order", [])) else None) if n else self.target
         if not h or not w.user32.IsWindow(h):
             raise Refused(f"there is no window w{n}" if n else "choose which window: close N")
+        return self.close_window(h)
+
+    def close_window(self, h):
         info = self.info(h)
         if info["closed"]:
             raise Refused("that window is off limits")
@@ -651,6 +672,10 @@ class PC:
     def key(self, combo):
         if combo.lower().replace(" ", "") == "alt+f4":
             return self.close()
+        size = {"win+up": "maximize", "win+down": "minimize"}.get(combo.lower().replace(" ", ""))
+        if size and self.target:                # exactly, and also if that window is not in front
+            self.size(size)
+            return "quietly"
         codes = w.key_codes(combo)
         if len(codes) == 1 and codes[0] in w.MEDIA:             # play, pause, louder: works from anywhere
             w.press(combo)
@@ -688,8 +713,8 @@ class PC:
             w.press("volumeup")
         return f"the volume is about {level} percent"
 
-    def scroll(self, way, n=0):
-        """way is -1 for down and 1 for up."""
+    def scroll(self, way, n=0, much=1.0):
+        """way is -1 for down and 1 for up. much: 1 is most of what you see, 0.3 a bit, 99 all the way to the end."""
         it, x0 = self.items.get(n), w.rect_of(self.target) if self.target else None
         if not x0:
             raise Refused("choose a window first")
@@ -712,19 +737,335 @@ class PC:
             if best is None:
                 return False
             p = best.GetCurrentPattern(10004).QueryInterface(self.m.IUIAutomationScrollPattern)
-            p.Scroll(2, 3 if way < 0 else 0)
+            if much > 20:
+                p.SetScrollPercent(-1, 100 if way < 0 else 0)
+            elif much < 0.6:                    # small steps, 4 and 1 are what the arrow keys do
+                for _ in range(3):
+                    p.Scroll(2, 4 if way < 0 else 1)
+            else:
+                for _ in range(max(1, min(12, round(much)))):
+                    p.Scroll(2, 3 if way < 0 else 0)
             return True
         try:
             if self.uia and later(quiet, 3)[1]:
-                time.sleep(0.25)
+                time.sleep(0.2)
                 if self.differs(before, self.tiny()):
                     return "scrolled"
         except Exception:
             pass
         with w.borrow(self.target, stopped=self.stopped):
-            w.wheel(x, y, way * 6)
-        time.sleep(0.3)
-        return "scrolled" if self.differs(before, self.tiny()) else "nothing moved, this is probably the end"
+            if much > 20:                       # the keys go to the real end, the wheel would take forever
+                w.wheel(x, y, way * 2)
+                w.press("ctrl+end" if way < 0 else "ctrl+home") if not it else w.wheel(x, y, way * 60, 0.004)
+            else:
+                w.wheel(x, y, way * max(1, round(6 * much)))
+        time.sleep(0.25)
+        if self.differs(before, self.tiny()):
+            return "scrolled"
+        if not it and much < 20:                # some programs only listen to the keyboard
+            try:
+                self.key("pagedown" if way < 0 else "pageup")
+                time.sleep(0.25)
+            except (Refused, OSError):
+                pass
+        return "scrolled" if self.differs(before, self.tiny()) else "nothing moved, this is the end"
+
+    def keep_scrolling(self, way, slow=False, seconds=600):
+        """Slowly and evenly, until the user says stop or the end comes."""
+        if not self.target:
+            raise Refused("choose a window first")
+        x, y, a, b = w.rect_of(self.target)
+        end, last, still = time.time() + seconds, self.tiny(), 0
+        while time.time() < end and not self.stopped():
+            try:
+                with w.borrow(self.target, keep=True, stopped=self.stopped):
+                    w.wheel(x + a * 0.55, y + b * 0.6, way)
+            except OSError:
+                break
+            for _ in range(24 if slow else 10):
+                if self.stopped():
+                    break
+                time.sleep(0.05)
+            new = self.tiny()
+            still = 0 if self.differs(last, new) else still + 1
+            last = new
+            if still >= 6:
+                return "This is the end."
+        return "Stopped scrolling."
+
+    def scroll_to(self, text):
+        """Scrolls until something with these words shows up. Most programs also tell about what is further down, so that is one jump."""
+        if not self.target:
+            raise Refused("choose a window first")
+        want = text.strip().strip("\"'").strip()
+        if len(want) < 2:
+            raise Refused("scroll_to needs the words to look for")
+        x0, y0, a, b = w.rect_of(self.target)
+
+        def seen(e):
+            r = e.CurrentBoundingRectangle
+            return r.bottom > r.top and y0 + b * 0.08 < (r.top + r.bottom) / 2 < y0 + b * 0.95 and x0 <= (r.left + r.right) / 2 <= x0 + a
+
+        def jump():
+            c = self.uia.CreatePropertyConditionEx(NAME, want, 3)      # 3: also as a part of the name, in small or big letters
+            found = self.uia.ElementFromHandle(self.target).FindAll(4, c)
+            every = [found.GetElement(i) for i in range(min(found.Length if found else 0, 30))]
+            every.sort(key=lambda e: len(e.CurrentName or ""))
+            for e in every[:8]:
+                if e.CurrentControlType in (WINDOW, DOCUMENT, 50019, 50004, 50003):       # the title of the page or a tab is not the place
+                    continue
+                if seen(e):
+                    return tidy(e.CurrentName, 60)
+                p = e.GetCurrentPattern(10017)
+                if p:
+                    p.QueryInterface(self.m.IUIAutomationScrollItemPattern).ScrollIntoView()
+                    time.sleep(0.4)
+                    if seen(e):
+                        return tidy(e.CurrentName, 60)
+            return None
+        end = time.time() + 25
+        while time.time() < end and not self.stopped():
+            try:
+                ok, name = later(jump, 6)
+            except Exception:
+                name = None
+            if name:
+                x, y, a, b = w.rect_of(self.target)
+                self.cursor.glide(x + a * 0.5, y + b * 0.5)
+                return f"\"{name}\" is on the screen now"
+            if self.scroll(-1, 0, 2.0).startswith("nothing"):
+                break
+        raise Refused(f"\"{want[:60]}\" did not show up anywhere on this page")
+
+    # ---- tabs and videos in a browser ----
+    def parts(self):
+        """Everything in the window as (element, kind, name, box, chosen), and the box of the web page."""
+        out = []
+        for e in self.nodes(self.target) if self.target else []:
+            try:
+                r = e.CachedBoundingRectangle
+                out.append((e, e.GetCachedPropertyValue(KIND), tidy(e.GetCachedPropertyValue(NAME), 160), (r.left, r.top, r.right - r.left, r.bottom - r.top),
+                            bool(e.GetCachedPropertyValue(SELECTED))))
+            except Exception:
+                continue
+        pages = [x[3] for x in out if x[1] == DOCUMENT and x[3][2] > 200 and x[3][3] > 200]
+        return out, max(pages, key=lambda b: b[2] * b[3], default=None)
+
+    def tabs(self):
+        """The open tabs of the browser window it works in. Tabs inside the web page do not count."""
+        every, page = self.parts()
+        return [x for x in every if x[1] == 50019 and x[2] and not (page and page[0] <= x[3][0] and page[1] <= x[3][1] and x[3][1] + x[3][3] <= page[1] + page[3] + 4)]
+
+    @staticmethod
+    def meant(name, tabs):
+        """The tabs that the user means with this name."""
+        want = [x for x in re.findall(r"[a-z0-9]+", name.lower()) if x not in ("the", "my", "tab", "page", "website", "site", "one", "with", "called", "com", "www", "net", "org")]
+        if not want:
+            return []
+        joined = "".join(want)
+        out = [t for t in tabs if joined in re.sub(r"[^a-z0-9]", "", t[2].lower()) or all(re.search(rf"\b{re.escape(x)}", t[2].lower()) for x in want)]
+        if not out and len(joined) > 4:         # the ears may have spelled it a bit differently
+            def near(t):
+                ws = re.findall(r"[a-z0-9]+", t[2].lower())
+                return max((difflib.SequenceMatcher(None, joined, "".join(ws[i:i + n])).ratio() for i in range(len(ws)) for n in (1, 2, 3)), default=0)
+            best = max(tabs, key=near, default=None)
+            out = [best] if best and near(best) > 0.8 else []
+        return out
+
+    def with_tab(self, name):
+        """Goes to the browser window that has this tab. Returns the fitting tabs."""
+        here = self.target
+        order = ([here] if here and w.app_of(here) in BROWSERS else []) + [x["hwnd"] for x in self.windows() if x["app"] in BROWSERS and not x["closed"] and x["hwnd"] != here]
+        for h in order[:6]:
+            if w.user32.IsIconic(h):
+                continue
+            self.target = h
+            found = self.meant(name, self.tabs())
+            if found:
+                return found
+        self.target = here
+        raise Refused(f"there is no tab called \"{name[:50]}\"")
+
+    def press_tab(self, tab, button="left"):
+        x, y, a, b = tab[3]
+        self.cursor.glide(x + min(a / 2, 90), y + b / 2)
+        self.cursor.click()
+        self.real_click(x + min(a / 2, 90), y + b / 2, button)
+
+    def go_tab(self, name):
+        """Switches to an open tab by its name."""
+        found = self.with_tab(name)
+        tab = next((x for x in found if x[4]), found[0])
+        if limits.closed(tab[2], self.cfg["closed_drives"]) or limits.MONEY.search(tab[2]):
+            raise Refused("that tab is off limits")
+        if not tab[4]:
+            old = w.text_of(self.target)
+            p = self.use({"el": tab[0]}, "select")
+            try:
+                later(p.Select, 1.5) if p else None
+                time.sleep(0.2)
+            except Exception:
+                pass
+            if w.text_of(self.target) == old:
+                self.press_tab(tab)
+                time.sleep(0.2)
+        w.front(self.target)
+        return f"now in the tab \"{tab[2][:60]}\""
+
+    def close_tab(self, name="", every=False):
+        """Closes the tab in front, or the ones with this name, without leaving the page that is open."""
+        if not name:
+            if not self.in_browser():
+                self.use_front(BROWSERS)
+            if not self.in_browser():
+                raise Refused("there is no browser window")
+            title = re.sub(r"\s[-\u2014]\s[^-\u2014]*$", "", w.text_of(self.target))
+            self.key("ctrl+w")
+            return f"closed the tab \"{tidy(title, 60)}\""
+        gone = []
+        for _ in range(20 if every else 1):
+            try:
+                found = self.with_tab(name)
+            except Refused:
+                if gone:
+                    break
+                raise
+            tab, many = next((x for x in found if x[4]), found[-1]), len(self.tabs())
+            if tab[4]:
+                self.key("ctrl+w")
+            else:
+                self.press_tab(tab, "middle")   # closes it right where it is
+            time.sleep(0.35)
+            if w.user32.IsWindow(self.target) and w.user32.IsWindowVisible(self.target) and len(self.tabs()) >= many:
+                self.press_tab(tab)
+                time.sleep(0.25)
+                self.key("ctrl+w")
+                time.sleep(0.2)
+            gone.append(tab[2][:50])
+        return f"closed the tab \"{gone[0]}\"" if len(gone) == 1 else f"closed {len(gone)} tabs"
+
+    def press_part(self, part):
+        """Presses something that parts() found: first through the program itself, then with the mouse."""
+        x, y, a, b = part[3]
+        self.cursor.glide(x + a / 2, y + b / 2)
+        self.cursor.click()
+        before = self.tiny()
+        p = self.use({"el": part[0]}, "press")
+        if p:
+            try:
+                later(p.Invoke, 1.5)
+                time.sleep(0.35)
+                if self.differs(before, self.tiny()):
+                    return
+            except Exception:
+                pass
+        self.real_click(x + a / 2, y + b / 2)
+
+    def videos(self, every, page):
+        """The videos on the page, in reading order, each once."""
+        out, names = [], set()
+        for x in every:
+            e, kind, name, (a, b, c, d), _ = x
+            if kind == 50005 and VIDEO.search(name) and c > 60 and not re.search(r"sponsored|\bad\b", name, re.I) and not (page and b + d / 2 > page[1] + page[3]):
+                same = re.sub(r"[^a-z0-9]", "", name.lower())[:60]
+                if same not in names:
+                    names.add(same)
+                    out.append(x)
+        out.sort(key=lambda x: (round(x[3][1] / 90), x[3][0]))
+        return out
+
+    def video(self, what):
+        """play, pause, mute, unmute, skip, full screen, next, or a number for that video on the page."""
+        what = what.lower().strip()
+        if not self.in_browser():
+            self.use_front(BROWSERS)
+        if not self.in_browser():
+            raise Refused("there is no browser window")
+        every, page = self.parts()
+
+        def button(pattern):
+            return next((x for x in every if x[1] in (50000, 50031, 50002, 50020) and re.match(pattern, x[2], re.I)), None)
+        number = re.match(r"\d+", what)
+        play, pause = button(r"(play|replay|resume)( video)?( \(k\)|$| keyboard)"), button(r"pause( video)?( \(k\)|$| keyboard)")
+        if what == "play" and pause:
+            return "it is already playing"
+        if what == "pause" and play and not pause:
+            return "it is already paused"
+        if what in ("play", "pause") and (play or pause):
+            self.press_part(play if what == "play" else pause)
+            return "the video plays" if what == "play" else "the video is paused"
+        if what in ("mute", "unmute", "skip", "next") or what.startswith("full"):
+            b = button({"mute": r"mute\b", "unmute": r"unmute\b", "skip": r"skip( ads?| video)?\W*$", "next": r"next( video)?( \(|$)"}.get(what, r"(enter )?full ?screen"))
+            if b:
+                self.press_part(b)
+                return {"mute": "the video is muted", "unmute": "the video has sound again", "skip": "skipped it", "next": "went to the next video"}.get(what, "it is full screen")
+            if what.startswith("full"):
+                self.key("f11")
+                return "it is full screen"
+            raise Refused(f"there is no {what} button on the page right now")
+        found = self.videos(every, page)
+        n = int(number[0]) if number else 1
+        if what in ("play",) or number:
+            if len(found) < n:
+                raise Refused("no video with that number is on the screen. Use look and click_at" if number else "no video could be read on this page. Use look and click_at")
+            title = re.sub(r"\s*\d+ (second|minute|hour)s?.*$", "", found[n - 1][2])
+            old = w.text_of(self.target)
+            self.press_part(found[n - 1])
+            self.page_opens(tidy(old, 80))
+            return f"opened the video \"{title[:80]}\""
+        raise Refused("video needs play, pause, mute, unmute, skip, next, full screen or a number")
+
+    # ---- windows ----
+    def size(self, how, h=None):
+        h = h or self.target
+        if not h or not w.user32.IsWindow(h):
+            raise Refused("choose a window first")
+        if self.info(h)["closed"]:
+            raise Refused("that window is off limits")
+        w.user32.ShowWindowAsync(h, {"maximize": 3, "minimize": 6, "restore": 9}[how])
+        time.sleep(0.25)
+        return {"maximize": "the window is maximized", "minimize": "the window is minimized", "restore": "the window has its normal size"}[how]
+
+    def open_window(self, name):
+        """The open windows that the user means with this name, the front one first."""
+        want = re.findall(r"[a-z0-9]+", name.lower())
+        joined, out = "".join(want), []
+        for x in self.windows():
+            app, title = re.sub(r"[^a-z0-9]", "", x["app"].replace("webhelper", "")), x["title"].lower()
+            last = re.split(r"\s[-\u2014]\s", title)[-1]
+            if want and not x["closed"] and (joined == app or joined == re.sub(r"[^a-z0-9]", "", last) or len(joined) > 3 and all(re.search(rf"\b{re.escape(q)}\b", last) for q in want)):
+                out.append(x)
+        return out
+
+    def type_here(self, text):
+        """Types where the cursor is, in the window that the user has in front. For dictation."""
+        front = w.user32.GetForegroundWindow()
+        mine = not front or w.pid_of(front) == os.getpid()
+        x = next((x for x in self.windows() if mine or x["hwnd"] == front), None)
+        if not x:
+            raise Refused("click into the text box you want first")
+        self.target = x["hwnd"]
+        self.typing_ok()
+        if limits.SECRET.search(text):
+            raise Refused("that looks like a secret, so please type it yourself")
+        self.cursor.mode("type")
+        try:
+            with w.borrow(self.target, keep=True, stopped=self.stopped):
+                self.no_password()
+                if len(text) < 8 or not w.paste(text):
+                    w.write(text, "enter" if x["app"] not in BROWSERS | limits.CHATS else "shift+enter")
+        finally:
+            self.cursor.mode("")
+        return "typed it"
+
+    def untype(self, count):
+        """Takes the last letters back, after "scratch that"."""
+        self.typing_ok()
+        with w.borrow(self.target, keep=True, stopped=self.stopped):
+            for _ in range(min(count, 1500)):
+                w.send(w.key(8, 14), w.key(8, 14, 2))
+                time.sleep(0.004)
+        return "took it back"
 
     def window(self, n):
         h = self.order[n - 1] if 0 < n <= len(getattr(self, "order", [])) else None
@@ -786,6 +1127,10 @@ class PC:
         if re.match(r"([a-z]:[\\/]|~|\\\\)", t, re.I):
             if t.startswith("\\\\"):
                 raise Refused("network places are off limits")
+            if not path.exists() and path.suffix.lower() in (".exe", ".lnk", ""):
+                app = next((a for a in (self.find_app(x) for x in (path.parent.name, path.stem) if len(x) > 2) if a), None) if path.suffix else None
+                if app and not limits.closed(app[0]):
+                    return "app", app, ""
             if not path.exists():
                 raise Refused(f"{t} does not exist. Use find to look for it")
             real = str(path.resolve())
@@ -866,9 +1211,6 @@ class PC:
         app = self.find_app(text)
         if not app or limits.closed(app[0]):
             raise Refused(f"there is no program called \"{text[:60]}\" in the start menu")
-        before = {x["hwnd"] for x in self.windows()}
-        front = w.user32.GetForegroundWindow()
-        old = w.text_of(front)
         s, was = w.screens()[0], set(w.all_windows())
         self.cursor.glide(s["left"] + s["width"] / 2, s["top"] + s["height"] - 24)
         self.cursor.click()
@@ -914,20 +1256,17 @@ class PC:
                 self.cursor.mode("type")
                 time.sleep(0.25)
                 w.write(app[0])
-                time.sleep(1.1)                 # the search needs a moment to find it
-                if w.user32.GetForegroundWindow() == front:
-                    raise LookupError
-                w.press("enter")
+                time.sleep(0.5)
+                w.press("escape")               # the search may have something else on top, so it is started by its name instead
+                time.sleep(0.1)
+                if menu():
+                    w.press("escape")
         except LookupError:
             self.log("hands: no start menu. Windows: " + ", ".join(f"{w.app_of(h)}/{w.class_of(h)[:30]}" for h in w.all_windows()[:8]))
             return "the start menu did not come up, so it was opened directly: " + self.open(("app", app, ""))
         finally:
             self.cursor.mode("work")
-        self.arrive("app", app, before, front, old)
-        if not self.target:
-            return "started it, but no window showed up yet"
-        self.settle(0.3, 5)
-        return f"opened with the start menu, the window is \"{tidy(w.text_of(self.target), 60)}\""
+        return self.open(("app", app, "")).replace("opened,", "opened with the start menu,")
 
     def use_browser(self, name):
         """Links open in this browser from now on."""

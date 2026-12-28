@@ -6,7 +6,9 @@
 
 - **It runs on your PC**, with Windows 10 or 11. No account, no monthly fee, no cloud AI.
 - **It uses your normal programs and any browser**, like Edge, Firefox or LibreWolf, with its own pointer, so your mouse mostly stays yours.
-- **It learns your PC.** It remembers what worked, where things are, and what you told it was wrong.
+- **Clear requests happen at once.** "Close the YouTube tab", "play the video" or "open Steam" do not wait for the AI.
+- **It learns your PC.** It remembers what worked, what you told it to remember, and what you told it was wrong.
+- **It types what you say.** Say "start dictation" and talk into any text box.
 - **It follows your rules**, like "always press Skip on a YouTube video".
 - **Two designs, any color.** Round and blue, or black with flat tiles. Pick your accent color in the settings.
 - **You stay in charge.** It asks before it sends, deletes, buys, installs or changes something. One shortcut stops it at once.
@@ -14,6 +16,8 @@
 Things you can say:
 
 > browser, open YouTube and find lofi music
+>
+> browser, close the YouTube tab and open Steam
 >
 > browser, how full is my drive?
 >

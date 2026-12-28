@@ -284,13 +284,14 @@ def ways(cards=(), hidden=(), moe=True):
                                         f"{max(100, a - eyes) if spot == 0 else a},{b}"] + big + guess(3)))
     target = ["--fit-target", str(keep + (eyes if spot else 0))]
     if main.startswith("CUDA"):
-        out += [("fast", one + target + ["--moe-cache-fit"] + guess(3)),
+        out += [("small card", one + target + ["--moe-cache-fit", "--moe-cache-cpu-share", "0.95"] + guess(3)), ("fast", one + target + ["--moe-cache-fit"] + guess(3)),
                 ("fast shared", one + target + ["--moe-cache-fit", "--moe-cache-cpu-share", "0.85"] + guess(3))]
     out.append(("one card", one + target + big + guess(3)))
     if not main.startswith("CUDA"):
         out.append(("one card roomy", one + ["--fit-target", str(int(target[1]) + 2500)] + big + guess(3)))
     # The preset goes first, the others are only for when it does not start. AMD cards need room to breathe, small ones can't spare it.
-    best = "one card" if main.startswith("CUDA") or cards[0][2] < 10 else "one card roomy"
+    # A small NVIDIA card keeps the most used experts and lets the processor do the rest.
+    best = "small card" if main.startswith("CUDA") and cards[0][2] < 13 else "one card" if main.startswith("CUDA") or cards[0][2] < 10 else "one card roomy"
     out.sort(key=lambda w: w[0] != best)
     memory = one + ["--fit", "off", "-ngl", "99", "--cpu-moe", "-t", str(max(2, (os.cpu_count() or 8) // 2 - 1))]
     slow = memory + ["--load-mode", "mmap", "-b", "2048", "-ub", "2048"]
@@ -351,7 +352,7 @@ class Engine:
             cards = find_cards(self.cfg)
             self.card = cards[0] if cards else None
             every = ways(cards, hidden_use(cards), MODELS[picked(self.cfg)]["moe"])
-            known = [w for w in every if w[0] == self.cfg.get("way")]
+            known = [w for w in every if w[0] == self.cfg.get("way") and (self.cfg.get("ways") or every[0][0] != "small card")]      # that one is new
             for name, extra in [w for w in every if w[0] == only] or known + [w for w in every if w not in known]:
                 say("Waking up the AI...")
                 # two talks side by side, so switching between the browser and the PC costs nothing. If a card can't do that, one.
@@ -421,8 +422,9 @@ class Engine:
         except (OSError, ValueError, KeyError):
             pass
 
-    def ask(self, msgs, shape, careful=False, most=None, patience=900, halt=None, slot=0):
-        """One question to the model. shape is a JSON schema or a grammar. halt() returning True stops it at once. Returns the text."""
+    def ask(self, msgs, shape, careful=False, most=None, patience=900, halt=None, slot=0, each=None):
+        """One question to the model. shape is a JSON schema or a grammar. halt() returning True stops it at once.
+        each(line) gets every finished line right away, while the next one is still being written. False from it ends the answer there. Returns the text."""
         think = {"enable_thinking": True, "reasoning_effort": "low"} if careful else {"enable_thinking": False}
         body = {"messages": msgs, "stream": True, "stream_options": {"include_usage": True}, "temperature": 0.2, "top_p": 0.9, "cache_prompt": True,
                 "max_tokens": most or (4000 if careful else 900), "chat_template_kwargs": think}
@@ -434,6 +436,7 @@ class Engine:
         elif shape:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": shape}}
         conn, out, t = http.client.HTTPConnection("127.0.0.1", self.port, timeout=patience), [], {}
+        given = 0                               # how much of the answer each() already got
         done = threading.Event()
 
         def guard():                            # hangs up as soon as the user says stop, also while it still reads
@@ -461,6 +464,13 @@ class Engine:
                 t = d.get("timings") or t
                 for c in d.get("choices") or []:
                     out.append(c.get("delta", {}).get("content") or "")
+                if each and "\n" in (out[-1] if out else ""):
+                    text = "".join(out)
+                    while "\n" in text[given:]:
+                        end = text.index("\n", given)
+                        line, given = text[given:end], end + 1
+                        if each(line) is False:
+                            return text[:end]
         except (OSError, http.client.HTTPException, ValueError) as e:
             if halt and halt():
                 return ""

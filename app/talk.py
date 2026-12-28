@@ -25,6 +25,8 @@ def grammar(acts, numbers=(), typeable=None, windows=(), screens=0, progress=Fal
             forms.append(f'"{name} " box " " text')
         elif needs == "t":
             forms.append(f'"{name} " text')
+        elif needs == "t?":
+            forms.append(f'"{name}" (" " text)?')
         elif needs == "n?":
             forms.append(f'"{name}"' + (' (" " num)?' if numbers else ""))
         elif needs == "w?":

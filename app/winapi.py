@@ -81,7 +81,7 @@ for name, result, *args in (
         ("IsHungAppWindow", t.BOOL, t.HWND), ("SetWindowLongW", t.LONG, t.HWND, INT, t.LONG), ("SetLayeredWindowAttributes", t.BOOL, t.HWND, t.DWORD, ctypes.c_ubyte, t.DWORD),
         ("ChildWindowFromPointEx", t.HWND, t.HWND, t.POINT, t.UINT), ("AttachThreadInput", t.BOOL, t.DWORD, t.DWORD, t.BOOL), ("BringWindowToTop", t.BOOL, t.HWND),
         ("SwitchToThisWindow", None, t.HWND, t.BOOL), ("OpenClipboard", t.BOOL, t.HWND), ("CloseClipboard", t.BOOL), ("EmptyClipboard", t.BOOL),
-        ("GetClipboardData", t.HANDLE, t.UINT), ("SetClipboardData", t.HANDLE, t.UINT, t.HANDLE), ("CountClipboardFormats", INT),
+        ("GetClipboardData", t.HANDLE, t.UINT), ("SetClipboardData", t.HANDLE, t.UINT, t.HANDLE), ("EnumClipboardFormats", t.UINT, t.UINT), ("GetClipboardFormatNameW", INT, t.UINT, t.LPWSTR, INT),
         ("IsClipboardFormatAvailable", t.BOOL, t.UINT), ("RegisterClipboardFormatW", t.UINT, t.LPCWSTR), ("ShowWindowAsync", t.BOOL, t.HWND, INT), ("MapVirtualKeyW", t.UINT, t.UINT, t.UINT), ("PrintWindow", t.BOOL, t.HWND, t.HDC, t.UINT), ("GetSystemMetrics", INT, INT)):
     declare(user32, name, result, *args)
 for name, result, *args in (
@@ -96,6 +96,7 @@ declare(kernel32, "GetCurrentThreadId", t.DWORD)
 declare(kernel32, "GlobalAlloc", t.HANDLE, t.UINT, ctypes.c_size_t)
 declare(kernel32, "GlobalLock", t.LPVOID, t.HANDLE)
 declare(kernel32, "GlobalUnlock", t.BOOL, t.HANDLE)
+declare(kernel32, "GlobalSize", ctypes.c_size_t, t.HANDLE)
 declare(kernel32, "OpenProcess", t.HANDLE, t.DWORD, t.BOOL, t.DWORD)
 declare(kernel32, "CloseHandle", t.BOOL, t.HANDLE)
 declare(kernel32, "QueryFullProcessImageNameW", t.BOOL, t.HANDLE, t.DWORD, t.LPWSTR, P(t.DWORD))
@@ -388,25 +389,6 @@ def press(combo):
     send(*[key(k, user32.MapVirtualKeyW(k, 0), 2 | (1 if k in WIDE else 0)) for k in reversed(ks)], up=True)
 
 
-def clipboard():
-    """The copied text, '' if nothing is copied, None if it is something else, like a picture."""
-    if not user32.CountClipboardFormats():
-        return ""
-    if not user32.IsClipboardFormatAvailable(13) or not user32.OpenClipboard(None):
-        return None
-    try:
-        h = user32.GetClipboardData(13)
-        p = kernel32.GlobalLock(h) if h else None
-        if not p:
-            return None
-        try:
-            return ctypes.wstring_at(p)
-        finally:
-            kernel32.GlobalUnlock(h)
-    finally:
-        user32.CloseClipboard()
-
-
 def copy(text):
     for _ in range(20):
         if user32.OpenClipboard(None):
@@ -427,28 +409,75 @@ def copy(text):
         user32.CloseClipboard()
 
 
+def saved_clipboard(most=80 << 20):
+    """Everything that is copied, also pictures and files, as [(format, bytes)]. None if it can't be read right now."""
+    for _ in range(20):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return None
+    out, f, size = [], 0, 0
+    try:
+        while f := user32.EnumClipboardFormats(f):
+            if f in (2, 3, 9, 14) or 0x80 <= f <= 0x8E or 0x300 <= f <= 0x3FF:      # those are drawings, not memory. Windows makes them again
+                continue
+            name = ctypes.create_unicode_buffer(80)
+            if user32.GetClipboardFormatNameW(f, name, 80) and name.value in ("DataObject", "Ole Private Data", "Link Source", "OwnerLink", "ObjectLink"):
+                continue                        # only means something inside the program it was copied in
+            h = user32.GetClipboardData(f)
+            n = kernel32.GlobalSize(h) if h else 0
+            p = kernel32.GlobalLock(h) if n else None
+            if p:
+                size += n
+                if size > most:
+                    return None
+                out.append((f, ctypes.string_at(p, n)))
+                kernel32.GlobalUnlock(h)
+        return out
+    finally:
+        user32.CloseClipboard()
+
+
+def put_back(saved):
+    for _ in range(20):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return
+    try:
+        user32.EmptyClipboard()
+        for f, raw in saved:
+            h = kernel32.GlobalAlloc(2, len(raw))
+            ctypes.memmove(kernel32.GlobalLock(h), raw, len(raw))
+            kernel32.GlobalUnlock(h)
+            user32.SetClipboardData(f, h)
+    finally:
+        user32.CloseClipboard()
+
+
 def paste(text):
-    """Puts text in all at once, so no letter gets lost, and gives the clipboard back. False if something else is copied right now."""
-    old = clipboard()
+    """Puts text in all at once, so no letter gets lost, and gives the clipboard back, whatever was in it."""
+    old = saved_clipboard()
     if old is None or not copy(text.replace("\r\n", "\n").replace("\n", "\r\n")):
         return False
     press("ctrl+v")
     time.sleep(0.25)
-    copy(old) if old else None
+    put_back(old)
     return True
 
 
 def write(text, newline="shift+enter"):
-    """Types any letters, without touching the clipboard. Not too fast, because some programs lose letters then."""
+    """Types any letters, without touching the clipboard. Not too fast, because some programs then repeat or lose letters."""
     for n, line in enumerate(text.replace("\r\n", "\n").split("\n")):
         if n:
             press(newline)
         raw = line.encode("utf-16-le")
         units = [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]
         for u in units:
-            send(key(0, u, 4))
-            send(key(0, u, 6), up=True)
-            time.sleep(0.005)
+            send(key(0, u, 4), key(0, u, 6))
+            time.sleep(0.016)
 
 
 def click(x, y, button="left", count=1):
@@ -461,7 +490,7 @@ def click_here(x, y, button, count):
     vx, vy, vw, vh = (user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
     send(mouse(0xC001, 0, int((x - vx) * 65535 / max(1, vw - 1)), int((y - vy) * 65535 / max(1, vh - 1))))
     time.sleep(0.06)                            # browsers want to see the mouse arrive first
-    down, up = (8, 16) if button == "right" else (2, 4)
+    down, up = {"right": (8, 16), "middle": (32, 64)}.get(button, (2, 4))
     for _ in range(count):
         send(mouse(down))
         time.sleep(0.025)
@@ -469,13 +498,13 @@ def click_here(x, y, button, count):
         time.sleep(0.05)
 
 
-def wheel(x, y, notches):
+def wheel(x, y, notches, pause=0.015):
     with ghost:
         user32.SetCursorPos(int(x), int(y))
         time.sleep(0.03)
         for _ in range(abs(notches)):
             send(mouse(0x0800, 120 if notches > 0 else -120))
-            time.sleep(0.015)
+            time.sleep(pause)
         time.sleep(0.03)
 
 

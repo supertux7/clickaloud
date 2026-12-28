@@ -6,6 +6,8 @@ import numpy as np
 import sherpa_onnx
 
 HZ, FRAME = 16000, 512
+# A sentence that ends like this is not over yet, the user is only thinking
+UNFINISHED = re.compile(r"\b(and|then|to|the|a|an|for|in|on|of|with|my|that|or|but|open|search|type|into|from|called|named|at|by|is|um|uh|like|please open|go)\W*$", re.I)
 
 
 def tone(up):
@@ -38,6 +40,12 @@ class Speech:
         self.vad, self.voice, self.hz = s.VadModel.create(v), voice, self.tts.sample_rate
 
     def hear(self, x):
+        """Quiet voices are made louder first, and a bit of silence around it keeps the first and last word."""
+        x = x - x.mean()
+        loud = float(np.percentile(np.abs(x), 99.7)) if len(x) else 0
+        if loud > 0.0008:
+            x = np.clip(x * min(25.0, 0.45 / loud), -1, 1)
+        x = np.concatenate([np.zeros(3200), x, np.zeros(6400)]).astype(np.float32)
         st = self.rec.create_stream()
         st.accept_waveform(HZ, x)
         self.rec.decode_stream(st)
@@ -52,9 +60,10 @@ class Speech:
 class Ears(threading.Thread):
     """Turns the microphone into sentences. Calls heard(text) for each one."""
 
-    def __init__(self, speech, heard, gain=1.0):
+    def __init__(self, speech, heard, gain=1.0, early=None):
+        """early(text) gets it after a very short pause already, and returns True if that was a whole command."""
         super().__init__(daemon=True)
-        self.speech, self.heard, self.gain = speech, heard, gain
+        self.speech, self.heard, self.gain, self.early = speech, heard, gain, early
         self.mic, self.deaf_until, self.failed, self.level = queue.Queue(), 0.0, None, 0.0
 
     def feed(self, x):
@@ -69,26 +78,33 @@ class Ears(threading.Thread):
             self.failed = repr(e)
 
     def loop(self):
-        pre, buf, run, quiet, voiced = [], [], 0, 0, 0
+        pre, buf, run, quiet, voiced, text, at, need = [], [], 0, 0, 0, None, 0, 22
         while True:
             t, f = self.mic.get()
             if t < self.deaf_until:             # do not listen to its own voice
-                pre, buf, run, quiet, voiced = [], [], 0, 0, 0
+                pre, buf, run, quiet, voiced, text = [], [], 0, 0, 0, None
                 continue
             sp = self.speech.vad.is_speech(f)
             if not buf:
                 pre = (pre + [f])[-20:]
                 run = run + 1 if sp else 0
                 if run >= 4:
-                    buf, quiet, voiced = list(pre), 0, run
+                    buf, quiet, voiced, text, need = list(pre), 0, run, None, 22
                 continue
             buf.append(f)
             quiet = 0 if sp else quiet + 1
             voiced += sp
-            if quiet >= 22 or len(buf) > 940:   # 0.7 s of silence, or 30 s of talking
-                text = self.speech.hear(np.concatenate(buf)) if voiced >= 7 else ""
+            if quiet == 11 and voiced >= 7:     # 0.35 s: understand it now, so nothing has to be done after the pause
+                text, at = self.speech.hear(np.concatenate(buf)), voiced
+                need = 50 if UNFINISHED.search(text) else 22
+                if text and self.early and self.early(text):
+                    pre, buf, run = [], [], 0
+                    continue
+            if quiet >= need or len(buf) > 940:         # 0.7 s of silence, 1.6 s in the middle of a sentence, or 30 s of talking
+                if voiced >= 7 and (text is None or at != voiced):
+                    text = self.speech.hear(np.concatenate(buf))
                 pre, buf, run = [], [], 0
-                if text:
+                if text and voiced >= 7:
                     self.heard(text)
 
 

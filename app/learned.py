@@ -4,6 +4,8 @@ import json, re, threading, time
 
 import limits
 
+VAGUE = re.compile(r"^\W*(no|nope|not|again|wrong)\b|^\W*(?:\w+ ){1,2}(it|that|this|them|one)\W*$", re.I)
+SHAKY = re.compile(r"^(window|close|screen|maximize|minimize)( w?\d+)$|^click_at\b|\[\d+\]|^\w+ \d+$")       # numbers and places are different every time
 STOP = set("""a about after again all also an and any are as at be because been but by can could did do does for from get go got had has have he
 her here him his how i if in into is it its just know let like me more my no not now of on one or our out really she should so some tell than that
 the them then there these they this to too up us was we well were what when where which who why will with would yes you your okay please thanks
@@ -29,17 +31,48 @@ def content_words(text):
 class Learned:
     def __init__(self, path, drives=()):
         self.path, self.drives, self.lock = path, drives, threading.RLock()
-        self.d = {"ways": [], "facts": [], "lessons": [], "places": {}, "mouse": []}
+        self.d = {"ways": [], "facts": [], "lessons": [], "places": {}, "mouse": [], "told": []}
         self.last = None                        # (the last finished task, when), for "no, that was wrong"
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
             self.d.update({k: old[k] for k in self.d if isinstance(old.get(k), type(self.d[k]))})
-            self.d["ways"] = [x for x in self.d["ways"] if 1 < len(x["steps"]) <= 10]
+            self.d["ways"] = [x for x in self.d["ways"] if 1 < len(x["steps"]) <= 10 and self.lasting(x["task"], x["steps"])]
             self.d["facts"] = [f for f in self.d["facts"] if not PASSING.search(f["text"])]
         except FileNotFoundError:
             pass
         except (OSError, ValueError, AttributeError, KeyError, TypeError):
             path.replace(path.with_name(f"{path.stem}-unreadable-{int(time.time())}.json"))
+
+    @staticmethod
+    def lasting(task, steps):
+        """Would these steps still be right next week? "Close it" or "window 3" mean something else every time."""
+        return bool(content_words(task)) and not VAGUE.search(task) and not any(SHAKY.search(s) for s in steps)
+
+    def tell(self, text):
+        """Something the user wants it to remember. It is always known from then on."""
+        text = " ".join(text.split()).strip(" .")[:240]
+        if len(text) < 3 or not self.fine(text):
+            return False
+        with self.lock:
+            self.d["told"] = [x for x in self.d["told"] if self.like(text, x["text"]) < 0.8 and x["text"].lower() != text.lower()][-39:] + [{"text": text, "at": int(time.time())}]
+            self.save()
+        return True
+
+    def forget(self, text=""):
+        """Takes back what fits best, or the last thing. Returns it."""
+        with self.lock:
+            every = [(k, x) for k in ("told", "facts", "lessons") for x in self.d[k]] if text else [("told", x) for x in self.d["told"]]
+            if not every:
+                return ""
+            kind, best = max(every, key=lambda e: self.like(text, e[1]["text"])) if text else every[-1]
+            if text and self.like(text, best["text"]) < 0.3:
+                return ""
+            self.d[kind].remove(best)
+            self.save()
+            return best["text"]
+
+    def told(self):
+        return [x["text"] for x in self.d["told"]]
 
     def save(self):
         with self.lock:
@@ -57,7 +90,7 @@ class Learned:
         return len(a & b) / max(1, min(len(a), len(b))) * (len(a & b) / max(1, len(a | b))) ** 0.5 if a and b else 0
 
     def count(self):
-        return len(self.d["ways"]) + len(self.d["facts"]) + len(self.d["lessons"])
+        return len(self.d["ways"]) + len(self.d["facts"]) + len(self.d["lessons"]) + len(self.d["told"])
 
     def add(self, kind, text, about=""):
         """kind: facts or lessons. Returns True if it is new and worth keeping."""
@@ -84,14 +117,16 @@ class Learned:
     def intro(self, task):
         """Everything it knows that may help with this task."""
         ways, facts, lessons = self.ways_for(task), self.facts_for(task), self.pick("lessons", task)
-        return ("".join(f"This worked before for \"{x['task']}\". Do it the same way if it fits, and leave out what is not needed:\n" + "\n".join(f"  {s}" for s in x["steps"]) + "\n" for x in ways) +
+        mine = self.told()
+        mine = mine if len(mine) <= 14 else list(dict.fromkeys(sorted(mine, key=lambda x: -self.like(task, x))[:8] + mine[-6:]))
+        return (("The user told you to remember:\n" + "\n".join(f"- {x}" for x in mine) + "\n" if mine else "") + "".join(f"This worked before for \"{x['task']}\". Do it the same way if it fits, and leave out what is not needed:\n" + "\n".join(f"  {s}" for s in x["steps"]) + "\n" for x in ways) +
                 ("What you know about this PC:\n" + "\n".join(f"- {x}" for x in facts) + "\n" if facts else "") +
                 ("Learned from mistakes:\n" + "\n".join(f"- {x}" for x in lessons) + "\n" if lessons else "")), ways
 
     def way(self, task, steps):
         """Remembers how a finished task was done. A shorter way replaces a longer one."""
         steps = [s for i, s in enumerate(steps) if not i or s != steps[i - 1]][:14]
-        if not 2 <= len(steps) <= 10 or not all(map(self.fine, steps + [task])):
+        if not 2 <= len(steps) <= 10 or not self.lasting(task, steps) or not all(map(self.fine, steps + [task])):
             return False
         self.last = (task, time.time())
         with self.lock:

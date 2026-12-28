@@ -4,12 +4,13 @@ from pathlib import Path
 
 import agent
 import browser
+import instant
 import knows
 import learned
 import limits
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.9.9 beta"
+VERSION = "1.0.0 beta 1"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
@@ -89,6 +90,12 @@ def is_yes(text):
     return bool(w) and len(w) <= 6 and not set(w) & NO and (bool(set(w) & YES) or " ".join(w) in ("do it", "go ahead"))
 
 
+DICTATE = re.compile(r"(?:start|begin|turn on|open) (?:the )?(?:dictation|dictating|dictate)(?: mode)?|dictation(?: mode)?(?: on)?|dictate|take dictation|(?:type|write) what i say")
+END_DICTATE = re.compile(r"(?:stop|end|finish|turn off|exit|quit) (?:the )?(?:dictation|dictating|dictate|typing)(?: mode)?|dictation(?: mode)? off|i'm done dictating")
+REMEMBER = re.compile(r"\W*(?:(?:please|can you|could you|hey|ok|okay)\s+)*(?:remember|don't forget|keep in mind|note)\s*,?\s+(?:that\s+)?(.{3,})", re.I | re.S)
+FORGET = re.compile(r"\W*(?:please\s+)?forget\s+(?:about\s+)?(?:that\s+)?(.*)", re.I | re.S)
+
+
 def is_stop(text):
     w = plain(text)
     return len(w) <= 4 and bool(set(w) & {"stop", "cancel", "abort"}) and not set(w) & {"don't", "dont", "not"}
@@ -120,7 +127,9 @@ class App:
         self.stop, self.waiting, self.busy, self.woken = threading.Event(), False, False, 0.0
         self.running, self.browser, self.reopen = True, None, False
         self.teaching = None                    # a list while the user practices the wake word
-        self.next_watch, self.paused = 0.0, False
+        self.next_watch, self.paused, self.went = 0.0, False, 0.0
+        self.dictating, self.chunks, self.last_task, self.spoken = False, [], None, False
+        self.unread = True                      # the AI has not read its instructions yet
         self.number, self.stopped_at = 0, 0     # which task is running, and up to which one everything was stopped
         self.agent = agent.Agent(cfg, None, self.ask, self.confirm, self.stop.is_set, show, model)
         self.model = model
@@ -149,8 +158,8 @@ class App:
         def asker(kind, question):
             return self.confirm(question, False) == "yes" if kind == "confirm" else self.ask(question)
 
-        def model(msgs, form, spare=False):
-            return self.model(self.cfg, msgs, form, self.agent.hurry if spare else self.stop.is_set, 1)
+        def model(msgs, form, spare=False, each=None):
+            return self.model(self.cfg, msgs, form, self.agent.hurry if spare else self.stop.is_set, 1, **({"each": each} if each else {}))
 
         def on(kind, text):
             self.show(kind, text.split(",", 1)[-1] if kind == "photo" else text)
@@ -177,6 +186,11 @@ class App:
             return done
         done = {"back": "Went back.", "new_tab": "Opened a new tab.", "next_tab": "Switched tab.", "close_tab": "Closed the tab."}[action]
         return self.hands.quick(go)
+
+    def open_page(self, url):
+        self.open_browser()
+        self.browser.use_open_tab("")
+        self.browser.do("open", text=url)
 
     def on_web(self, task):
         """The hands need something done on a website."""
@@ -223,6 +237,9 @@ class App:
             self.learn(text)
             return
         command = after_wake(text, self.cfg["wake"], self.taught())
+        if self.dictating and not typed:
+            self.dictate(text, command)
+            return
         if self.busy:
             said = command or text
             if is_stop(said):
@@ -236,7 +253,7 @@ class App:
                 self.agent.inbox.append(said)
             return
         if command is None:
-            if not typed and time.time() - self.woken > 8:
+            if not typed and time.time() - self.woken > 8 and not (time.time() - self.went < 3 and re.match(r"\W*(and|then)\b", text, re.I)):
                 return                          # not talking to us, so it is dropped
             command = text
         if not command:
@@ -249,11 +266,77 @@ class App:
             return
         self.show("you", command)
         self.learned.heard(command)
+        if self.small_talk(command):
+            return
+        said = " ".join(plain(command))
+        if self.last_task and re.fullmatch(r"(?:(?:do|try) (?:it|that) )?(?:again|once more|one more time)|repeat (?:it|that)|(?:do|try) (?:it|that) again", said):
+            command = self.last_task
+        self.last_task, self.spoken = command, not typed
         if " ".join(plain(command)) in ("stop", "stop it", "stop that", "cancel"):     # also stops looking out for buttons
             self.stop.set()
             self.show("aside", "Okay, I leave everything alone until you ask for something.")
             return
         self.begin(command)
+
+    def early(self, text):
+        """The ears got something after a very short pause. True if it was a whole command that is on its way now."""
+        if self.teaching is not None or self.dictating:
+            return False
+        command = after_wake(text, self.cfg["wake"], self.taught())
+        if self.busy:
+            if is_stop(command or text) and not self.waiting:
+                self.heard(text)
+                return True
+            return False
+        if command and self.hands and instant.sure(command):
+            self.heard(text)
+            self.went = time.time()
+            return True
+        return False
+
+    def small_talk(self, command):
+        """Dictation and things to remember. They need no AI."""
+        said = " ".join(plain(command))
+        if self.hands and DICTATE.fullmatch(said):
+            self.dictating, self.chunks = True, []
+            self.show("aside", "Dictation is on. Click into a text box and talk. Say \"new line\", \"scratch that\" or \"stop dictation\".")
+            return True
+        m = REMEMBER.fullmatch(command.strip())
+        if m and not re.match(r"(to|when|what|how|where|who|the time)\b", m[1], re.I):
+            good = self.learned.tell(m[1])
+            self.show("note", "Okay, I'll remember that." if good else "I can't keep that, it looks like something secret.")
+            return True
+        if re.fullmatch(r"what do you (?:remember|know)(?: about me)?|what did i tell you to remember|what have you remembered", said):
+            every = self.learned.told()
+            self.show("ai", "You told me:\n" + "\n".join(f"- {x}" for x in every) if every else "Nothing yet. Say \"remember\" and then what I should know.")
+            return True
+        m = FORGET.fullmatch(command.strip().rstrip("."))
+        if m and said not in ("forget it", "forget about it", "never mind"):
+            what = "" if m[1].strip().lower() in ("", "that", "it", "this", "the last one", "the last thing") else m[1]
+            gone = self.learned.forget(what)
+            self.show("note", f"Forgotten: {gone}" if gone else "I don't remember anything like that.")
+            return True
+        return False
+
+    def dictate(self, text, command):
+        """Everything that is said gets typed where the cursor is."""
+        said = " ".join(plain(command if command else text))
+        if END_DICTATE.fullmatch(said) or is_stop(said) and command:
+            self.dictating = False
+            self.show("aside", "Dictation is off.")
+            return
+        if said in ("scratch that", "undo that", "delete that", "take that back"):
+            if self.chunks:
+                n = len(self.chunks.pop())
+                self.tasks.put((self.number + 1, ("untype", n)))
+            return
+        if said in ("new line", "next line", "enter", "new paragraph"):
+            out = "\n\n" if "paragraph" in said else "\n"
+        else:
+            out = re.sub(r",?\s*\b[Nn]ew (line|paragraph)\b[.,]?\s*", lambda m: "\n" if m[1] == "line" else "\n\n", text.strip())
+            out = (" " if self.chunks and self.chunks[-1][-1:] not in "\n" else "") + out
+        self.chunks.append(out)
+        self.tasks.put((self.number + 1, ("type", out)))
 
     def begin(self, task):
         self.busy = True                        # from now on, new words belong to this task
@@ -348,14 +431,41 @@ class App:
                 if number <= self.stopped_at:
                     continue                    # stopped before it even started
                 self.stop.clear()
+                if isinstance(task, tuple):     # dictation
+                    self.write_down(*task)
+                    continue
                 if number <= self.stopped_at:   # stopped in this very moment
                     self.stop.set()
                     continue
                 self.work(task, number)
             except queue.Empty:
+                if self.unread:
+                    self.read_ahead()
                 self.watch()
         if self.browser:
             self.browser.close()
+
+    def read_ahead(self):
+        """Lets the AI read its instructions while nothing is going on, so the first task starts faster."""
+        brain = self.cfg.get("engine")
+        if not self.hands or not brain or self.busy:
+            self.unread = not self.hands is None and bool(brain) and self.unread
+            return
+        if not (getattr(brain, "way", None) and brain.alive()):
+            return
+        self.unread = False
+        try:
+            import hands
+            rules = hands.RULES.replace("{web}", hands.WEB if not self.by_hand else "")
+            brain.ask([{"role": "system", "content": rules}, {"role": "user", "content": "Ready?"}], None, most=1, patience=120, halt=self.agent.hurry, slot=1)
+        except Exception as e:                  # only a head start, nothing depends on it
+            self.show("log", f"reading ahead: {e!r}"[:200])
+
+    def write_down(self, what, value):
+        try:
+            self.hands.quick(lambda pc: pc.type_here(value) if what == "type" else pc.untype(value))
+        except Exception as e:
+            self.show("aside", f"I could not type that: {str(e)[:160] or type(e).__name__}")
 
     def watch(self):
         """Between tasks: when a button shows up that one of the user's rules names, the AI has a look at it."""
@@ -378,6 +488,8 @@ class App:
         for x in (self.agent, self.hands):
             if x:
                 x.talk, x.last_result, x.before = None, None, []
+        if self.hands:
+            self.hands.meanwhile, self.hands.last_open = [], None
         self.last_used = ("web", 0.0)
 
     def open_browser(self):
@@ -424,6 +536,18 @@ class App:
                 self.open_browser()
             if self.hands:
                 self.hands.web = None if self.by_hand else self.on_web
+            if self.hands and task is not PRACTICE:
+                self.show("log", f"TASK ({'spoken' if self.spoken else 'typed'}): {task[:300]}")
+                self.hands.spoken = self.spoken
+                self.hands.web_open = None if self.by_hand else self.open_page
+                self.agent.about, self.agent.rules = notes("about_me.txt", 2500), notes("my_rules.txt", 2000)
+                said = self.hands.obvious(task)
+                if self.stop.is_set():
+                    return
+                if said:
+                    self.show("note", said)
+                    self.agent.before = (self.agent.before + [(task, said)])[-4:]
+                    return
             if self.by_hand and task is not PRACTICE and quick(task):
                 said = self.do_quick(quick(task))
                 if said and not self.stop.is_set():

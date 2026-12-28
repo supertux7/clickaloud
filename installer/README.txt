@@ -35,6 +35,25 @@ Shortcuts, they work everywhere, and you can change them in Settings:
   Ctrl+Alt+S          stop the task
 Settings              browser, history, wake word, your own rules, shortcuts, careful mode, practice test, facts about you
 
+DONE AT ONCE
+Clear requests do not wait for the AI, they just happen:
+  Tabs                "close the tab", "close the YouTube tab", "go to the GitHub tab", "reopen the closed tab", "go back", "refresh"
+  Videos              "play the video", "pause", "play the second video", "skip the ad", "full screen", "next song"
+  Scrolling           "scroll down a bit", "scroll to the bottom", "scroll to the comments", "keep scrolling" (until you say stop)
+  Opening             "open Steam and YouTube", "go back to my dashboard", "close it", "maximize the window"
+  Sound               "volume 30", "turn it down a bit", "mute"
+  Searching           "google banana bread", "search YouTube for lofi music"
+  Typing              "type hello there" writes where the cursor is. "again" does the last thing once more
+If it is not that clear, or something fails, the AI takes over and finds another way.
+
+DICTATION
+Say "browser, start dictation" and click into a text box. Everything you say is typed there, until you say "stop dictation".
+"New line" and "new paragraph" work, and "scratch that" takes the last part back.
+
+REMEMBER
+"browser, remember that my dashboard is at homarr.local" is known from then on. "What do you remember" shows the list, "forget that"
+takes the last one back, and "forget about the dashboard" takes that one.
+
 THE WHOLE PC
 It can also open programs and files, click and type in any window, change settings and run PowerShell commands, like
 "browser, open Discord", "open a terminal and type ipconfig", "find my newest screenshot" or "how full is my drive". It has its own yellow pointer. Most of the
@@ -62,7 +81,7 @@ Between tasks it also looks out for buttons that a rule names, in the tab it use
 but never one that buys, sends or deletes. Say "browser, stop" to make it leave everything alone until your next task.
 
 GOOD TO KNOW
-- It reads the screen as text, does up to 8 things, then reads what changed. It takes a screenshot when a task needs it, a test has
+- It reads the screen as text, does up to 8 things while it is still writing the next ones, then reads what changed. It takes a screenshot when a task needs it, a test has
   pictures, or something did not work. "Screenshot at every step" in Settings is slower but sees more. They are not saved.
 - It asks before buttons like send, post or submit. "Always for this task" stops it asking about that one button.
   Buying, paying, deleting and signing up ask every single time.

@@ -1601,8 +1601,8 @@ class Window(QWidget):
                     self.save(way=name, look_s=round(took, 1))
             self.show_it("engine", "Waking up the AI, this takes up to a minute")
             self.engine.start()
-            if self.engine.way != self.cfg.get("way"):      # so it does not try one that fails here every time
-                self.save(way=self.engine.way)
+            if self.engine.way != self.cfg.get("way") or not self.cfg.get("ways"):      # so it does not try one that fails here every time
+                self.save(way=self.engine.way, ways=2)
             if self.engine.slots != self.cfg.get("slots"):
                 self.save(slots=self.engine.slots)
             self.show_it("engine", "")
@@ -1629,7 +1629,8 @@ class Window(QWidget):
 
     def open_mic(self):
         if not self.ears:
-            self.ears = self.voice.Ears(self.speech, lambda t: self.app and self.app.heard(t), self.cfg["mic_gain"])
+            self.ears = self.voice.Ears(self.speech, lambda t: self.app and self.app.heard(t), self.cfg["mic_gain"],
+                                        early=lambda t: bool(self.app and self.app.early(t)))
             self.ears.start()
         self.ears.gain = self.cfg["mic_gain"]
         self.stream = self.sd.InputStream(samplerate=self.voice.HZ, blocksize=self.voice.FRAME, channels=1,

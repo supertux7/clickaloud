@@ -4,7 +4,7 @@ Unicode true
 !include x64.nsh
 !include nsDialogs.nsh
 !define NAME "Clickaloud"
-!define VERSION "0.9.9 beta"
+!define VERSION "1.0.0 beta 1"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clickaloud"
 Name "${NAME}"
 OutFile "${OUT}"
@@ -12,7 +12,7 @@ RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Clickaloud"
 SetCompressor /SOLID lzma
 BrandingText "${NAME} ${VERSION}"
-VIProductVersion "0.9.9.0"
+VIProductVersion "1.0.0.1"
 VIAddVersionKey ProductName "${NAME}"
 VIAddVersionKey FileDescription "${NAME} Setup"
 VIAddVersionKey FileVersion "${VERSION}"

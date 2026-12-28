@@ -3,11 +3,21 @@ Add your own: a pattern for the task or the program, and what to know."""
 import re
 
 # always there
-BASICS = """Good to know:
-- A web page is only the middle of a browser window. Tabs, the address bar, bookmarks, extensions and the menu are around it, in the whole window.
-- Other windows can cover things, menus close when you click elsewhere, and things further down only show up after scrolling.
-- "This", "here" and "it" mean the window or thing the user just used.
-- Small windows that pop up (updates, ratings, cookies) can be closed or declined to go on."""
+BASICS = """How Windows works:
+- A program is a window, or several. Only one window is in front, but you can work in any of them. Closed to the tray still means closed.
+- A window has its title and the minimize, maximize and close buttons at the top right. Menus and the ... or gear button hold what you can not see.
+- A small window on top (a question, update, rating, cookies, sign in) blocks what is behind it. Answer or close it first, with No, Later, Reject or X.
+- Menus close when you click elsewhere. Things further down only show up after scrolling. Greyed out things can not be pressed yet.
+- In File Explorer click selects and double_click opens. In lists of games, songs and files it is the same.
+- Settings of Windows are fastest with open ms-settings:..., files and facts are fastest with run.
+How browsers work:
+- Top row: the tabs, each is one page, the selected one is showing. Below: back, reload and the address bar. Then maybe bookmarks. The web page is only the middle.
+- To visit a website use open, it makes a new tab by itself. Never click into the address bar for that. If the site is open in a tab already, use tab X.
+- A click on a link changes the page, so what you saw before is gone. Going back: key alt+left. A page that looks empty is still loading, look again.
+- Search boxes: type_enter. Results that say Ad or Sponsored are not what the user wants.
+- On YouTube a [N] video is a link that plays that video, its name ends with its length. A channel name only opens the channel. The newest video of a
+  channel: open the channel, press the tab Videos, then the first video. A video plays by itself once it is open. Skip shows up on ads after some seconds.
+Keys that work almost everywhere: ctrl+f find, ctrl+z undo, ctrl+s save, ctrl+w close tab, ctrl+shift+t open it again, escape close a menu or leave full screen, f5 reload."""
 
 BROWSER = {"chrome", "chromium", "brave", "msedge", "firefox", "librewolf", "opera", "vivaldi", "zen", "waterfox"}
 TIPS = [
@@ -16,19 +26,19 @@ TIPS = [
      "Never make up facts about the user, ask."),
     (r"bookmark|favou?rites", "Bookmarks are in the row right above the web page, from left to right. If that row is missing, key ctrl+shift+b shows it. "
      "All bookmarks: key ctrl+shift+o. A folder in the row opens a menu when clicked. More are behind the small arrow at the right end."),
-    (r"\btabs?\b", "Tabs are the top row of the browser. key ctrl+t new, ctrl+w close, ctrl+shift+t opens the last closed one again, ctrl+tab next, ctrl+1 the first, "
-     "ctrl+9 the last. right_click on a tab can mute, pin or duplicate it."),
+    (r"\btabs?\b", "close_tab X closes a tab by its name and tab X goes to it, both also in other browser windows. key ctrl+t new, ctrl+shift+t opens the last closed one again. "
+     "right_click on a tab can mute, pin or duplicate it."),
     (r"history", "Browser history: key ctrl+h."),
     (r"address bar|\burl\b|link of", "The address bar is above the page. key ctrl+l goes there."),
     (r"extension|add-?on", "Extensions are the icons on the right of the address bar. Some are hidden behind the puzzle icon."),
     (r"zoom|bigger|smaller", "Zoom in a browser and many programs: key ctrl+plus, ctrl+minus, ctrl+0 for normal."),
     (r"incognito|private window", "Private window: key ctrl+shift+n, in Firefox and LibreWolf ctrl+shift+p."),
     (r"downloaded|download list|downloads? (page|bar)", "Downloaded files are in the Downloads folder: open Downloads. The browser's list: key ctrl+j."),
-    (r"youtube|video|\bads?\b|\bsong|music|playing|pause|mute", "A video plays by itself when it is opened. On YouTube: k pause or play, m mute, f full screen, t wide, c subtitles, "
-     "j and l jump 10 seconds. Skip on an ad shows up after some seconds. key playpause, nexttrack and previoustrack control music in any program."),
+    (r"youtube|video|\bads?\b|\bsong|music|playing|pause|mute", "The video action plays, pauses, mutes, skips and picks videos. On YouTube also: key t wide, c subtitles, j and l jump 10 seconds. "
+     "key playpause, nexttrack and previoustrack control music in any program."),
     (r"volume|louder|quieter|sound", "The volume action sets the exact volume, mute or unmute. "
      "Sound settings and the output device: open ms-settings:sound. Volume per program: open ms-settings:apps-volume."),
-    (r"maximi|minimi|full ?screen|move .*(window|screen|monitor)|snap|side by side|hide .*window", "Windows: key win+up maximizes, win+down makes it smaller or hides it, win+left and "
+    (r"maximi|minimi|full ?screen|move .*(window|screen|monitor)|snap|side by side|hide .*window", "Windows: maximize and minimize are actions. key win+left and "
      "win+right put it on one half, win+shift+left and win+shift+right move it to the next screen, win+d shows the desktop, f11 is full screen."),
     (r"close|quit|exit", "To close a window use close N with its number, several in one answer. Some programs then stay next to the clock, that counts as closed. Only if a program hangs: run Stop-Process -Name program"),
     (r"task manager|process|hangs|frozen|not responding|using .*(memory|cpu)", "run is best for this: Get-Process shows programs, Stop-Process -Name x ends one. "
@@ -75,7 +85,7 @@ AROUND = re.compile(r"bookmark|favou?rites (bar|folder)|address bar|extension|ad
 IN_BROWSER = re.compile(r"\b(browser|bookmarks?|favou?rites|tabs?|web ?page|website|page|address bar|extensions?|incognito)\b", re.I)
 
 
-def tips(task, most=5):
-    """What is good to know for this task."""
-    found = [t for p, t in TIPS if p.search(task)][:most]
+def tips(task, most=5, web=False):
+    """What is good to know for this task. web: for the part that only works inside web pages, it has other actions."""
+    found = [t for p, t in TIPS if p.search(task) and not (web and re.match("close_tab X|The video action|Windows:", t))][:most]
     return "Good to know for this:\n" + "\n".join(f"- {t}" for t in found) + "\n" if found else ""
