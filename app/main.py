@@ -244,6 +244,9 @@ class App:
             self.show("step", "Yes?")
             return
         self.woken = 0.0
+        if " ".join(plain(command)) in ("new chat", "start a new chat", "open a new chat", "clear the chat"):
+            self.show("new chat")
+            return
         self.show("you", command)
         self.learned.heard(command)
         if " ".join(plain(command)) in ("stop", "stop it", "stop that", "cancel"):     # also stops looking out for buttons
@@ -369,6 +372,13 @@ class App:
         except Exception as e:                  # not worth bothering the user, it tries again a bit later
             self.next_watch = time.time() + 20
             self.show("log", f"watching: {e!r}"[:400])
+
+    def forget(self):
+        """A new chat: nothing from earlier tasks is sent to the AI any more. What it learned stays."""
+        for x in (self.agent, self.hands):
+            if x:
+                x.talk, x.last_result, x.before = None, None, []
+        self.last_used = ("web", 0.0)
 
     def open_browser(self):
         if self.reopen and self.browser:        # the settings changed

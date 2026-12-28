@@ -81,6 +81,8 @@ BROWSER = r"librewolf|firefox|chromium|chrome|vivaldi|waterfox|brave|edge|opera|
 IN_TASK = re.compile(rf"\b(librewolf|firefox|chromium|chrome|vivaldi|waterfox)\b|\b(?:in|with|on|using|use)\s+(?:the\s+)?(?:microsoft\s+)?({BROWSER})\b|"
                      rf"\b({BROWSER})\s+browser\b", re.I)
 IN_RULE = re.compile(rf"\b(?:use|using|open|in|with|default)\b[^.\n]*?\b({BROWSER})\b", re.I)
+DO_IT = re.compile(r"^\W*(?:(?:please|now|then|and|okay|ok|can you|could you)\s+)*(open|close|click|press|play|pause|type|write|go|start|launch|search|scroll|delete|make|create|"
+                   r"move|set|turn|switch|save|copy|download|select|send|put)\b", re.I)
 FRESH = re.compile(r"^\W*(please )?(open|launch|start|search|look up|google|find|run|play)\b", re.I)
 
 
@@ -631,6 +633,10 @@ class Hands:
             pc.search(text)
             return True, "opened the results"
         if do == "open":
+            m = re.match(rf"\W*({BROWSER})\W+(?:(?:to|and|with|at)\s+)?(\S+\.\S+)\W*$", text, re.I)      # "open librewolf youtube.com"
+            if m:
+                pc.use_browser(m[1].lower())
+                text = m[2].strip("\"'")
             plan = pc.plan_open(text)
             if not self.allowed(plan[2]):
                 return False, "the user said no. Do not try this again another way"
@@ -638,7 +644,7 @@ class Hands:
         if do == "start_menu":
             return True, pc.start_menu(text)
         if do == "window":
-            return False, f"now in \"{pc.window(n)}\""
+            return True, f"now in \"{pc.window(n)}\""
         # everything from here happens inside the window
         win["words"] = win.get("title", "") + " " + " ".join(scene["lines"])[-1500:] if scene["items"] < 14 else win.get("title", "")
         it = pc.item(n) if n and do not in ("key", "click_at") else None
@@ -716,6 +722,11 @@ class Hands:
 
     def finish(self, task, text):
         """Small models give up early, so the claim is checked once for longer tasks."""
+        if self.count == 1 and not self.trace and not self.rejected and DO_IT.search(task) and not re.search(r"\b(can.?t|cannot|could ?n.?t|not|no)\b", text, re.I):
+            self.rejected += 1                  # small models like to say it is done before they did anything
+            self.bad += 1
+            self.note("you did not do anything yet, so it is not done. Do it now")
+            return None
         if self.count > 5 and not self.rejected and self.trace:
             self.cursor.mode("think")
             answer = self.model(self.talk.all({"role": "user", "content":

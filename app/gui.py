@@ -303,7 +303,7 @@ class Window(QWidget):
         self.setObjectName("root")
         self.setWindowTitle("Clickaloud")
         self.setMinimumSize(390, 520)
-        self.moving, self.move_text, self.taken, self.look, self.changing = False, None, set(), None, ""
+        self.moving, self.move_text, self.taken, self.look, self.changing, self.fresh = False, None, set(), None, "", False
         self.build()
         self.make_tray()
         self.came.connect(self.handle)
@@ -333,6 +333,7 @@ class Window(QWidget):
         self.yolo = button("YOLO", self.end_yolo, "yolo", 11)
         self.yolo.setToolTip("YOLO mode is on: it never asks. Click to turn it off")
         head.addWidget(self.yolo)
+        head.addWidget(IconButton("new", "New chat. It forgets what you talked about, but keeps what it learned", self.new_chat))
         head.addWidget(self.sound)
         head.addWidget(self.gear)
         head.addWidget(IconButton("hide", "Hide. It keeps running next to the clock", self.hide_it))
@@ -459,6 +460,24 @@ class Window(QWidget):
             self.bring_back()
 
     # ---- events from the other threads come in here ----
+    def new_chat(self):
+        """An empty chat, and the AI starts from zero too. Stops a running task first."""
+        if self.busy:
+            self.fresh = True
+            self.stop()
+            return
+        self.fresh, self.work, old = False, None, self.chat
+        self.chat = Chat()
+        self.middle.addWidget(self.chat)
+        self.middle.setCurrentWidget(self.empty)
+        self.middle.removeWidget(old)
+        old.deleteLater()
+        self.speed.setText("")
+        if self.app:
+            self.app.forget()
+        if self.pages.currentWidget() is self.settings:
+            self.close_settings()
+
     def show_it(self, kind, text=""):
         self.came.emit(kind, text)
 
@@ -527,6 +546,10 @@ class Window(QWidget):
             self.busy = False
             self.end_work()
             self.composer.set_busy(False)
+            if self.fresh:
+                QTimer.singleShot(0, self.new_chat)
+        elif kind == "new chat":
+            self.new_chat()
         elif kind == "talking":
             self.talking = bool(text)
         elif kind == "engine":

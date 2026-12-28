@@ -25,6 +25,7 @@ often misses the word, press Start at "Teach it your voice" there. While it work
 Microphone button     really turns the microphone off
 Arrow-down button     hides the window. It keeps running next to the clock (Windows may keep it behind the small arrow).
                       The minimize button does the same. The X closes it for real.
+Plus button           a new chat. It forgets what you talked about, but keeps what it learned. Or say "browser, new chat"
 Speaker button        if it talks out loud
 Red button, or "stop" stops the task
 Shortcuts, they work everywhere, and you can change them in Settings:
