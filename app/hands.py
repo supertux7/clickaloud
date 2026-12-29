@@ -3,6 +3,7 @@ import collections, json, queue, re, threading, time, traceback
 
 import instant
 import knows
+import learned
 import limits
 from talk import Talk, grammar, parse
 
@@ -111,6 +112,14 @@ IN_RULE = re.compile(rf"\b(?:use|using|open|in|with|default)\b[^.\n]*?\b({BROWSE
 DO_IT = re.compile(r"^\W*(?:(?:please|now|then|and|okay|ok|can you|could you)\s+)*(open|close|click|press|play|pause|type|write|go|start|launch|search|scroll|delete|make|create|"
                    r"move|set|turn|switch|save|copy|download|select|send|put)\b", re.I)
 FRESH = re.compile(r"^\W*(please )?(open|launch|start|search|look up|google|find|run|play)\b", re.I)
+
+
+# "done Let me check the page" is a plan and not a result
+PLAN = re.compile(r"^\W*(?:ok(?:ay)?,? )?(?:let me|let's|i'?ll|i will|i(?:'?m| am) (?:going to|now|about to|checking|looking|opening|trying|searching)|i (?:need|have|want) to|now i|next,? i|first,? i|"
+                  r"checking|looking (?:for|at)|searching|trying|going to|one moment|the next step)\b", re.I)
+UNSURE = re.compile(r"\bshould (?:now )?(?:be|start|begin|open|appear|show|load|have)\b|\bhopefully\b|\bprobably\b", re.I)
+PRESS = re.compile(r"^\W*(?:(?:please|now|then|and|just|can you|could you)\s+)*(?:click|press|hit|tap|select|check|tick|pick|choose|double.?click|right.?click)\b", re.I)
+DOWNLOAD = re.compile(r"\bdownload(?!s\b|ed\b|ing\b| (?:folder|page|speed|list|manager))\b", re.I)
 
 
 def rules(web, much=1):
@@ -485,6 +494,9 @@ class Hands:
         self.no_use, self.fresh_page = None, False      # what did nothing, and whether a page was just opened
         self.last_press = self.last_key = None
         self.spots, self.rolls, self.typed = [], 0, None        # where it clicked on the picture, how often it scrolled, and the box it typed into last
+        self.plans, self.no_file = 0, 0         # how often it said what it wants to do instead of doing it, and that a download is there when it is not
+        self.strict = bool(learned.WRONG.search(task))      # the last try was not good, so this one is checked for sure
+        self.files = pc.downloads() if DOWNLOAD.search(task) and hasattr(pc, "downloads") else None
         self.shell = "powershell"               # which kind of terminal the user wants
         if not self.half:
             pc.undos = []
@@ -594,7 +606,7 @@ class Hands:
         t1 = time.time()
         for again in range(3):
             self.check()
-            self.smooth, self.plan = True, {"start": pc.target, "did": [], "skipped": [], "done": None, "lines": 0, "wrong": None, "end": False, "acts": acts}
+            self.smooth, self.plan = True, {"start": pc.target, "did": [], "skipped": [], "last": "", "done": None, "lines": 0, "wrong": None, "end": False, "acts": acts}
 
             def each(line):
                 """One finished line of the answer. It is done right now, while the AI still writes the next one."""
@@ -641,8 +653,16 @@ class Hands:
         self.cursor.mode("work")
         if a["do"] == "done":
             # A simple thing that worked can be done right away. Else it has to see the result before it says so.
+            if self.plans < 3 and (PLAN.search(a["text"]) or UNSURE.search(a["text"]) and p["did"]):
+                self.plans += 1
+                p["wrong"] = "that is what you want to do next or hope for, not a result. Do the next action now. Write done only when you saw that it is finished"
+                if p["did"]:
+                    self.note(p["wrong"])
+                return False
             if p["did"] and not (self.smooth and (self.count <= 2 or self.count <= 6 and not self.bad)):
                 return False
+            if p["did"] and p["last"] in ("click", "double_click") and not PRESS.search(task):
+                return False                    # what that click did, it can only know after a look
             p["done"] = a["text"]
             return False
         if a["n"] and p["did"] and a["do"] not in ("window", "screen", "close", "wait", "maximize", "minimize") and (pc.target != p["start"] or not pc.still_there(a["n"])):
@@ -655,6 +675,7 @@ class Hands:
         if a["do"] not in SIMPLE:
             self.smooth = False                 # it has to look at the result before it can say done
         p["did"].append(what[:90])
+        p["last"] = a["do"]
         smooth = self.smooth
         go_on = self.act(a, scene)
         self.smooth = self.smooth and smooth
@@ -1010,7 +1031,25 @@ class Hands:
             self.bad += 1
             self.note("you did not do anything yet, so it is not done. Do it now")
             return None
-        if (self.count > 8 or self.count > 5 and self.bad) and not self.rejected and self.trace:
+        failed = re.search(r"\b(could ?n.t|can.t|cannot|unable|failed|not possible|not able|no luck|did ?n.t work|said no|not found|no download)\b", text, re.I)
+        if self.files is not None and not failed and self.no_file >= 2 and all(self.files.get(k) == v for k, v in self.pc.downloads().items()):
+            self.learned.failed(self.ways)
+            return "I tried, but no new file showed up in your Downloads folder. Maybe it was saved somewhere else."
+        if self.files is not None and not failed and self.no_file < 2:
+            end, now = time.time() + 4, {}
+            while time.time() < end:
+                now = self.pc.downloads()
+                if any(self.files.get(k) != v for k, v in now.items()):
+                    break
+                self.check()
+                time.sleep(0.3)
+            else:
+                self.no_file += 1
+                self.bad += 1
+                self.want_picture = True
+                self.note("no new file arrived in the Downloads folder, so nothing was downloaded yet. Look at the page or window, there may be a Save window, or you clicked something else")
+                return None
+        if (self.count > 8 or self.count > 5 and self.bad or self.strict) and not self.rejected and self.trace:
             self.cursor.mode("think")
             answer = self.model(self.talk.all({"role": "user", "content":
                                 "Now check that and be strict. Is the user's whole task finished, or honestly impossible to finish? "
@@ -1024,7 +1063,6 @@ class Hands:
                     return None
             except (ValueError, AttributeError):
                 pass
-        failed = re.search(r"\b(could ?n.t|can.t|cannot|unable|failed|not possible|not able|no luck|did ?n.t work|said no)\b", text, re.I)
         if failed:
             self.learned.failed(self.ways)
         elif self.trace and self.count <= 8 and not self.bad and self.learned.way(task, self.trace):

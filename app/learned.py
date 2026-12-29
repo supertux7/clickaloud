@@ -5,6 +5,7 @@ import json, re, threading, time
 import limits
 
 VAGUE = re.compile(r"^\W*(no|nope|not|again|wrong)\b|^\W*(?:\w+ ){1,2}(it|that|this|them|one)\W*$", re.I)
+FOLLOW = re.compile(r"^\W*you\b|\b(keep going|go on|continue|try again|(did ?n.?t|not|have ?n.?t) (\w+ ){0,3}yet|still (not|has ?n.?t|did ?n.?t)|instead|this time)\b", re.I)      # only makes sense after the task before
 SHAKY = re.compile(r"^(window|close|screen|maximize|minimize)( w?\d+)$|^click_at\b|\[\d+\]|^\w+ \d+$")       # numbers and places are different every time
 STOP = set("""a about after again all also an and any are as at be because been but by can could did do does for from get go got had has have he
 her here him his how i if in into is it its just know let like me more my no not now of on one or our out really she should so some tell than that
@@ -12,7 +13,7 @@ the them then there these they this to too up us was we well were what when wher
 want make open click find use put""".split())
 PASSING = re.compile(r"\[\d+\]|\bw\d\b|\b(is|are) (now |currently |already |still )?(open|visible|showing|shown|loaded|logged|displayed|selected|running|playing)\b|"
                      r"currently|successful|right now|\bjust\b|has been|have been|was (closed|opened|clicked)|the user (asked|wants|said)|not on the main screen", re.I)
-WRONG = re.compile(r"^\W*(no|nope|wrong|that'?s (not|wrong)|that is (not|wrong)|not (that|what|the)|you (did|clicked|opened|typed|got) (the |it )?(wrong|not)|"
+WRONG = re.compile(r"^\W*(no|nope|wrong|that'?s (not|wrong)|that is (not|wrong)|not (that|what|the)|you (did|clicked|opened|typed|got) (the |it )?(wrong|not)|you (did ?n.?t|have ?n.?t|never|forgot)|it (did ?n.?t|has ?n.?t|is ?n.?t|was ?n.?t)|"
                    r"it did ?n.t work|did ?n.t work)\b", re.I)
 REFLECT = """The task is over. {end}
 Look back at what you did. Write down only what would make you faster or safer next time on this PC, for tasks like this one.
@@ -46,7 +47,7 @@ class Learned:
     @staticmethod
     def lasting(task, steps):
         """Would these steps still be right next week? "Close it" or "window 3" mean something else every time."""
-        return bool(content_words(task)) and not VAGUE.search(task) and not any(SHAKY.search(s) for s in steps)
+        return bool(content_words(task)) and not VAGUE.search(task) and not FOLLOW.search(task) and not any(SHAKY.search(s) for s in steps)
 
     def tell(self, text):
         """Something the user wants it to remember. It is always known from then on."""

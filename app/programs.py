@@ -6,7 +6,7 @@ import limits
 
 # What people say -> what it is really started with, the best one first. Only names that are installed count.
 ALSO = {"minecraft": ["minecraft launcher", "prism launcher", "prismlauncher", "multimc", "modrinth app", "curseforge", "gdlauncher", "atlauncher", "lunar client",
-                      "feather launcher", "badlion client", "minecraft for windows"],
+                      "feather launcher", "badlion client", "minecraft for windows", "minecraft"],
         "roblox": ["roblox player", "roblox"], "prism": ["prism launcher", "prismlauncher"], "epic": ["epic games launcher"], "epic games": ["epic games launcher"],
         "photoshop": ["adobe photoshop"], "word": ["word", "microsoft word", "libreoffice writer"], "excel": ["excel", "microsoft excel", "libreoffice calc"],
         "powerpoint": ["powerpoint", "libreoffice impress"], "battle net": ["battle.net"], "ea": ["ea app", "ea"], "ubisoft": ["ubisoft connect"], "xbox": ["xbox"]}
@@ -126,10 +126,18 @@ def found(menu, drives=(), log=print):
     return out
 
 
+def picked(name, menu):
+    """What the user picked for this name. That counts more than a program that is really called that."""
+    want = re.sub(r"^(the|my) | (game|app|launcher|java|java edition)$", "", plain(name))
+    mine = PICKED.get(plain(name)) or PICKED.get(want)
+    return next(((n, i) for n, i in menu if n == mine), None) if mine else None
+
+
 def other(name, menu):
     """The installed program behind another name: Minecraft -> Prism Launcher. None if there is none."""
     want = re.sub(r"^(the|my) | (game|app|launcher)$", "", plain(name))
-    if (mine := PICKED.get(plain(name)) or PICKED.get(want)) and (hit := next(((n, i) for n, i in menu if n == mine), None)):
+    hit = picked(name, menu)
+    if hit:
         return hit
     for x in ALSO.get(plain(name)) or ALSO.get(want) or ():
         hit = next(((n, i) for n, i in menu if plain(n).replace(" ", "") == plain(x).replace(" ", "")), None)

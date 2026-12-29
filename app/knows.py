@@ -33,6 +33,9 @@ TIPS = [
     (r"extension|add-?on", "Extensions are the icons on the right of the address bar. Some are hidden behind the puzzle icon."),
     (r"zoom|bigger|smaller", "Zoom in a browser and many programs: key ctrl+plus, ctrl+minus, ctrl+0 for normal."),
     (r"incognito|private window", "Private window: key ctrl+shift+n, in Firefox and LibreWolf ctrl+shift+p."),
+    (r"\bdownload(?!s\b|ed\b| folder)", "A download is only done when the file is in the Downloads folder. Click the link of the file itself, like something.exe or .zip, or a button that says Download. "
+     "If a Save As window opens, press Save. On GitHub: the page of the project, Releases, then under Assets of the newest release the Setup .exe or .zip. If only the line Assets shows, "
+     "click it to open the list. Source code is not the program."),
     (r"downloaded|download list|downloads? (page|bar)", "Downloaded files are in the Downloads folder: open Downloads. The browser's list: key ctrl+j."),
     (r"youtube|video|\bads?\b|\bsong|music|playing|pause|mute", "The video action plays, pauses, mutes, skips and picks videos. On YouTube also: key t wide, c subtitles, j and l jump 10 seconds. "
      "key playpause, nexttrack and previoustrack control music in any program."),

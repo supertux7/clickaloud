@@ -231,8 +231,17 @@ def sure(text):
 
 
 # ---- doing it ----
+def proper(name):
+    """youtube -> YouTube"""
+    return {x.lower(): x for x in ("YouTube", "GitHub", "ChatGPT", "TikTok", "DuckDuckGo", "eBay", "PayPal", "LinkedIn", "Stack Overflow", "YouTube Music", "Hugging Face", "Google Maps", "Google Drive",
+                                   "Google Docs", "Disney Plus")}.get(name.lower()) or name[:1].upper() + name[1:]
+
+
 def exact_app(pc, name):
     """The program, only if there is no doubt."""
+    mine = programs.picked(name, pc.menu)
+    if mine:
+        return mine
     want = " ".join(re.findall(r"[a-z0-9+#]+", name.lower()))
     want = ALSO.get(want, want)
     names = [(" ".join(re.findall(r"[a-z0-9+#]+", title.lower())), title, app) for title, app in pc.menu]
@@ -401,14 +410,14 @@ def do(hands, pc, what, value, ready):
         if ready[0] == "url" and hands.web_open and not browser:       # the browser window of its own
             hands.outside(hands.web_open, ready[1])
             hands.trace.append(f"open {ready[1]} in the browser")
-            return f"{name[0].upper() + name[1:]} {'are' if name.startswith('results') else 'is'} open"
+            return f"{proper(name)} {'are' if name.startswith('results') else 'is'} open"
         if browser:
             pc.use_browser(browser)
         out = pc.open(ready)
         hands.opened(ready[0], pc)
         if out.startswith("started it, but"):
             return f"{name} is starting"
-        return f"{name[0].upper() + name[1:]} {'are' if name.startswith('results') else 'is'} open"
+        return f"{proper(name)} {'are' if name.startswith('results') else 'is'} open"
     if what == "type":
         return pc.type_here(value)
     return None

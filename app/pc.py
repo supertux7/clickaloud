@@ -164,6 +164,20 @@ class PC:
         except Exception as e:
             self.log(f"hands: start menu: {e!r}")
 
+    def downloads(self):
+        """{file: when} in the Downloads folder, to see if a download really arrived."""
+        place = Path.home() / "Downloads"
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+                place = Path(os.path.expandvars(winreg.QueryValueEx(k, "{374DE290-123F-4565-9164-39C4925E467B}")[0]))
+        except (ImportError, OSError):
+            pass
+        try:
+            return {} if limits.closed(str(place), self.cfg["closed_drives"]) else {x.name: x.stat().st_mtime for x in os.scandir(place) if x.is_file()}
+        except OSError:
+            return {}
+
     def folders(self):
         """{window: folder} of the open Explorer windows, so closed places are noticed."""
         out = {}
@@ -1192,6 +1206,9 @@ class PC:
     def find_app(self, name):
         """(name, id) of the start menu entry that fits best."""
         want = " ".join(re.findall(r"[a-z0-9+#]+", name.lower()))
+        mine = programs.picked(name, self.menu)
+        if mine:
+            return mine
         best, score = None, 0.0
         for title, app in self.menu:
             have = " ".join(re.findall(r"[a-z0-9+#]+", title.lower()))
