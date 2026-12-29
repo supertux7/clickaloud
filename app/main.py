@@ -8,11 +8,12 @@ import instant
 import knows
 import learned
 import limits
+import questions
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0 beta 3"
+VERSION = "1.0.0 beta 4"
 DEFAULTS = {"context": 16384, "max_steps": 300,
-            "converse": False, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
+            "converse": False, "questions": 1, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
             "models": "", "keys": {},
             "whole_pc": True, "closed": "", "every_picture": False,
@@ -139,6 +140,31 @@ def stay_awake(on):
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
 
 
+class Trouble(str):
+    """A problem in plain words. details is the technical part, for whoever wants to see it."""
+    details = ""
+
+    def __new__(cls, text, details=""):
+        me = super().__new__(cls, text)
+        me.details = str(details)[:1500]
+        return me
+
+
+KNOWN = [(r"out of memory|cuda.*memory|vk_error_out_of|alloc.*fail", "The graphics card has no room left. Close games or other AI programs and try again."),
+         (r"connection refused|connectionreset|remotedisconnected|10061|10054|timed? ?out", "The AI did not answer. It may still be starting, try again in a moment."),
+         (r"no space left|winerror 112|disk full", "The disk is full. Make some room and try again."),
+         (r"permission|winerror 5\b|access is denied", "Windows did not allow that. The program may run as administrator, then I can't use it."),
+         (r"persistent_context|already running|user data dir|spawn", "The browser did not open. If this app is already running, close it first."),
+         (r"target (?:page|closed)|browser has been closed", "The browser was closed in the middle of it."),
+         (r"voice files|onnx|sherpa|whisper|kokoro", "Voice is not working, but you can type. Closing the app and opening it again often helps.")]
+
+
+def trouble(e, otherwise):
+    """What went wrong, so that anybody understands it."""
+    raw = e if isinstance(e, str) else repr(e)
+    return Trouble(next((text for p, text in KNOWN if re.search(p, raw, re.I)), otherwise), raw)
+
+
 class App:
     """show(kind, text) sends things to the window: you, ai, step, progress, question, confirm, answered, busy, idle."""
 
@@ -162,6 +188,7 @@ class App:
         cfg["own"] = ["Clickaloud\\", "SayClick\\", "VoiceBrowser\\"]          # its own folder, also under earlier names
         self.agent.learned = self.learned = learned.Learned(HERE / "learned.json", cfg["closed_drives"])
         self.agent.hurry = lambda: self.stop.is_set() and self.busy or not self.tasks.empty() or not self.running
+        self.picks, self.asked = questions.Picks(HERE / "picks.json"), None       # which launcher, which music app
         self.hands, self.last_used = None, ("web", 0.0)
         if cfg["whole_pc"] and (os.name == "nt" or cfg.get("make_pc")):
             self.give_hands()
@@ -179,7 +206,11 @@ class App:
             pointer = self.cfg["pointer"]
 
         def asker(kind, question):
-            return self.confirm(question, False) == "yes" if kind == "confirm" else self.ask(question)
+            if kind == "confirm":
+                return self.confirm(question, False) == "yes"
+            text, *options = [x.strip() for x in question.split("|") if x.strip()] or ["What should I do?"]
+            answer = self.ask(questions.Ask(text, options[:5]))
+            return questions.match(answer, options) or answer if answer and options else answer
 
         def model(msgs, form, spare=False, each=None):
             return self.model(self.cfg, msgs, form, self.agent.hurry if spare else self.stop.is_set, 1, **({"each": each} if each else {}))
@@ -269,6 +300,9 @@ class App:
                 self.show("you", said)
                 self.halt()
             elif self.waiting:
+                options = getattr(self.asked, "options", ())
+                if not typed and not command and options and len(plain(said)) > 7 and not questions.match(said, options):
+                    return                      # somebody else is talking, or the TV
                 self.show("you", said)
                 self.answers.put(said)
             elif typed or command:              # advice while it works, like "skip question 5"
@@ -396,8 +430,15 @@ class App:
             good = self.learned.tell(m[1])
             self.show("note", "Okay, I'll remember that." if good else "I can't keep that, it looks like something secret.")
             return True
+        if re.fullmatch(r"help|what can (?:you do|i say|i ask you)|what do you do|how does this work|show me what you can do|commands?", said):
+            self.show("ai", instant.help_text(self.cfg["wake"]))
+            return True
+        changed = questions.change(command, self.picks, self.menu())
+        if changed:
+            self.show("note", changed)
+            return True
         if re.fullmatch(r"what do you (?:remember|know)(?: about me)?|what did i tell you to remember|what have you remembered", said):
-            every = self.learned.told()
+            every = self.learned.told() + [f"{v} is {self.picks.label(k)}" if not k.startswith("open ") else f"{self.picks.label(k)} means {v}" for k, v in self.picks.all.items()]
             self.show("ai", "You told me:\n" + "\n".join(f"- {x}" for x in every) if every else "Nothing yet. Say \"remember\" and then what I should know.")
             return True
         m = FORGET.fullmatch(command.strip().rstrip("."))
@@ -427,6 +468,35 @@ class App:
             out = (" " if self.chunks and self.chunks[-1][-1:] not in "\n" else "") + out
         self.chunks.append(out)
         self.tasks.put((self.number + 1, ("type", out)))
+
+    def menu(self):
+        """Every program and game that is installed, as far as it is known yet."""
+        pc = getattr(self.hands, "pc", None)
+        return list(getattr(pc, "menu", None) or getattr(self.hands, "menu", None) or [])
+
+    def clear_up(self, task):
+        """Asks first if the request can mean different things. Returns the clear request, or None if the user dropped it."""
+        self.hands.hints = []
+        menu = self.menu() or self.hands.quick(lambda pc: list(getattr(pc, "menu", [])))
+        if not menu and any(g["trigger"].search(task) for g in questions.GROUPS):       # it is still looking what is installed
+            end = time.time() + 5
+            while not menu and time.time() < end and not self.stop.is_set():
+                time.sleep(0.1)
+                menu = self.menu()
+        new, hints = questions.ask_all(task, menu, self.picks, (lambda q: questions.YOU_PICK) if self.cfg["yolo"] else self.ask,
+                                       lambda name: self.hands.quick(lambda pc: [x["title"] for x in pc.open_window(name)]), self.cfg["questions"],
+                                       lambda t: self.show("log", t))
+        if new is None:
+            if hints and not self.stop.is_set():
+                self.show("note", hints)
+            return None
+        for x in hints:
+            if x[0] == "!" and not self.cfg["yolo"]:
+                self.show("aside", f"Okay, {x[1:]}. I'll remember that, you can change it in Settings, Memory.")
+        self.hands.hints = [x for x in hints if x[0] != "!"]
+        if new != task:
+            self.show("log", f"clear now: {new[:300]}")
+        return new
 
     def begin(self, task):
         self.busy = True                        # from now on, new words belong to this task
@@ -476,7 +546,7 @@ class App:
         if self.stop.is_set():                  # it was stopped, so nothing more about that task
             return
         self.show(kind, text)
-        self.speak(text)
+        self.speak(text.aloud() if isinstance(text, questions.Ask) else text)
 
     def ask(self, question, kind="question", seconds=1800):
         """Waits up to half an hour, so a long job is not lost when the user steps away."""
@@ -486,6 +556,7 @@ class App:
             return None
         if self.cfg["yolo"]:
             return None if "private" in question else "yes" if "keep going" in question else "No questions now. Decide yourself what fits best."
+        self.asked = question
         self.waiting = True                     # before speaking, so a fast answer counts
         self.say(question, kind)
         try:
@@ -514,7 +585,7 @@ class App:
             self.show("setup done", "")
             self.show("ai", str(e))
         except Exception as e:
-            self.show("error", f"The browser did not open. If this app is already running, close it first. {str(e)[:200]}")
+            self.show("error", Trouble("The browser did not open. If this app is already running, close it first.", e))
         while self.running:
             try:
                 number, task = self.tasks.get(timeout=0.3)
@@ -548,7 +619,7 @@ class App:
         self.unread = False
         try:
             import hands
-            rules = hands.RULES.replace("{web}", hands.WEB if not self.by_hand else "")
+            rules = hands.rules(not self.by_hand, self.cfg["questions"])
             brain.ask([{"role": "system", "content": rules}, {"role": "user", "content": "Ready?"}], None, most=1, patience=120, halt=self.agent.hurry, slot=1)
         except Exception as e:                  # only a head start, nothing depends on it
             self.show("log", f"reading ahead: {e!r}"[:200])
@@ -641,6 +712,9 @@ class App:
                 self.hands.spoken = self.spoken
                 self.hands.web_open = None if self.by_hand else self.open_page
                 self.agent.about, self.agent.rules = notes("about_me.txt", 2500), notes("my_rules.txt", 2000)
+                task = self.clear_up(task)
+                if task is None or self.stop.is_set():
+                    return
                 said = self.hands.obvious(task)
                 if self.stop.is_set():
                     return
@@ -679,8 +753,11 @@ class App:
                     self.say(str(e).capitalize())
                 return
             self.browser.use_open_tab(task)
+            hints = list(self.hands.hints) if self.hands else []
             self.agent.about, self.agent.rules = notes("about_me.txt", 2500), notes("my_rules.txt", 2000)
-            used, result = self.agent, self.agent.run(task)
+            if self.hands:
+                self.hands.hints = []
+            used, result = self.agent, self.agent.run("\n".join([task] + hints))
             self.say(result)
         except browser.NeedsSetup as e:
             self.show("setup done", "")
@@ -688,13 +765,15 @@ class App:
         except agent.ModelProblem as e:
             if self.stop.is_set():
                 return
-            self.say("The AI is not working right now.")
-            self.show("error", str(e))
+            t = trouble(str(e), "The AI is not working right now. Try again, or close the app and open it again.")
+            self.speak(str(t))
+            self.show("error", t)
         except Exception as e:
             if self.stop.is_set():
                 return
-            self.say("Something went wrong with the browser.")
-            self.show("error", repr(e)[:400])
+            t = trouble(e, "Something went wrong there. Try it again, or say it a bit differently.")
+            self.speak(str(t))
+            self.show("error", t)
         finally:
             stay_awake(False)
             if self.number == number or not number:     # else there is a new task already

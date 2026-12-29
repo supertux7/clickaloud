@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 /app/config.json
 /app/learned.json
+/app/picks.json
 /app/my_rules.txt
 /app/models/
 /app/engine/

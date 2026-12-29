@@ -13,6 +13,7 @@ ALSO = {"minecraft": ["minecraft launcher", "prism launcher", "prismlauncher", "
 ALSO["minecraft java"] = ALSO["minecraft java edition"] = ALSO["the game minecraft"] = ALSO["minecraft"]
 NOT = re.compile(r"\b(uninst\w*|unins\d*|setup|installer|updater?|crash\w*|helper|redist\w*|vcredist|vc_redist|runtime|report\w*|service|elevat\w*|7z\w*|notification\w*|cli|"
                  r"driver|sdk|debug\w*|proxy|broker|worker|host|languagepack|redistributables?|proton|steam linux|steamvr performance|dedicated server|hotfix)\b", re.I)
+PICKED = {}                                     # what the user picked for one of those names
 RUN = "run:"                                    # behind it is a file or an address to start
 
 
@@ -128,6 +129,8 @@ def found(menu, drives=(), log=print):
 def other(name, menu):
     """The installed program behind another name: Minecraft -> Prism Launcher. None if there is none."""
     want = re.sub(r"^(the|my) | (game|app|launcher)$", "", plain(name))
+    if (mine := PICKED.get(plain(name)) or PICKED.get(want)) and (hit := next(((n, i) for n, i in menu if n == mine), None)):
+        return hit
     for x in ALSO.get(plain(name)) or ALSO.get(want) or ():
         hit = next(((n, i) for n, i in menu if plain(n).replace(" ", "") == plain(x).replace(" ", "")), None)
         if hit:

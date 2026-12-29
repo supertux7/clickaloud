@@ -71,6 +71,14 @@ class Learned:
             self.save()
             return best["text"]
 
+    def clear(self):
+        """Forgets everything it found out by itself. What the user told it stays."""
+        with self.lock:
+            for k, x in self.d.items():
+                if k != "told" and isinstance(x, (list, dict)):
+                    x.clear()
+            self.save()
+
     def told(self):
         return [x["text"] for x in self.d["told"]]
 

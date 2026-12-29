@@ -1,5 +1,5 @@
 """The looks: colors, fonts, the logo, icons, switches and buttons."""
-import math, os, time
+import html, math, os, re, time
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
@@ -94,6 +94,9 @@ QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }} QScrollBar::add-page
 QTextEdit, QLineEdit {{ background: transparent; border: none; selection-background-color: {ACCENT}; selection-color: {INK}; }}
 QFrame#card {{ background: {SURF}; border-radius: 16px; }}
 QFrame#ask {{ background: {ASK}; border-radius: 16px; }}
+QFrame#asked {{ background: transparent; border: none; }}
+QPushButton[look="pick"] {{ background: {RAISED}; border-radius: 11px; padding: 9px 14px; text-align: left; }}
+QPushButton[look="pick"]:hover {{ background: {ACCENT}; color: {INK}; }}
 QFrame#mine {{ background: {MINE}; border-radius: 16px; border-bottom-right-radius: 5px; }}
 QFrame#composer {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 22px; }}
 QFrame#composer[focus="true"] {{ border-color: {EDGE}; }}
@@ -134,6 +137,9 @@ QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }} QScrollBar::add-page
 QTextEdit, QLineEdit {{ background: transparent; border: none; selection-background-color: {ACCENT}; selection-color: {INK}; }}
 QFrame#card {{ background: {shine}; border: none; border-top: 1px solid #343434; }}
 QFrame#ask {{ background: {ASK}; border: 2px solid {ACCENT}; }}
+QFrame#asked {{ background: transparent; border: none; }}
+QPushButton[look="pick"] {{ background: {RAISED}; padding: 8px 12px; text-align: left; }}
+QPushButton[look="pick"]:hover {{ background: {ACCENT}; color: {INK}; border-color: {ACCENT}; }}
 QFrame#mine {{ background: {MINE}; }}
 QFrame#composer {{ background: {SURF}; border: 2px solid {LINE}; }}
 QFrame#composer[focus="true"] {{ border-color: {ACCENT}; background: #0B0B0B; }}
@@ -409,6 +415,24 @@ class Switch(QAbstractButton):
         p.drawEllipse(QRectF(4 + 18 * self.at, 4, 18, 18))
 
 
+def pretty(text):
+    """The few marks AIs like to write, as real formatting: **bold**, `code`, lists and headings. '' if there are none."""
+    if not re.search(r"\*\*\S|`[^`\n]+`|(?m:^\s*(?:[-*\u2022]|\d+[.)])\s+\S)|(?m:^#{1,4} \S)", text):
+        return ""
+    out = []
+    for line in html.escape(text, quote=False).splitlines():
+        line = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", line)
+        line = re.sub(r"`([^`]+)`", r"<span style='font-family: Consolas, monospace'>\1</span>", line)
+        item = re.match(r"(\s*)([-*\u2022]|\d+[.)])\s+(.*)", line)
+        head = re.match(r"#{1,4} (.*)", line)
+        if item:
+            mark = "\u2022" if item[2] in "-*\u2022" else item[2]
+            out.append(f"<table cellspacing='0' cellpadding='0' style='margin-top: 3px'><tr><td width='{18 + 10 * min(3, len(item[1]) // 2)}'>{mark}</td><td>{item[3]}</td></tr></table>")
+        else:
+            out.append(f"<div style='margin-top: 3px'><b>{head[1]}</b></div>" if head else f"<div>{line or '&nbsp;'}</div>")
+    return "".join(out)
+
+
 class Words(QLabel):
     """Text that wraps and can be selected."""
 
@@ -422,6 +446,14 @@ class Words(QLabel):
         if select:
             self.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.setCursor(Qt.IBeamCursor)
+
+    def rich(self):
+        """Shows **bold**, lists and so on as they are meant."""
+        good = pretty(self.text())
+        if good:
+            self.setTextFormat(Qt.RichText)
+            self.setText(good)
+        return self
 
     def fit(self, most):
         """As narrow as the text allows, for the bubbles."""

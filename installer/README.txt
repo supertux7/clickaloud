@@ -49,6 +49,12 @@ If it is not that clear, or something fails, the AI takes over and finds another
 "Undo that" takes the last task back: it reopens tabs and programs, closes what it opened, and gets files out of the recycle bin.
 What was not saved in a closed program does not come back, and neither does what was sent.
 
+QUESTIONS
+If something can mean different things, it asks first: which launcher, which music app, what the poem is about. Press an answer, type it or
+say it, like "the second one", "you pick" or "never mind". What you pick for a kind of program is remembered.
+Change it with "use CurseForge for Minecraft" or "ask me again about music", or in Settings, Memory. How much it asks is there too.
+"What can you do" shows what you can say.
+
 SHORTCUTS OF YOUR OWN
 "browser, make a shortcut called gaming mode that opens Steam and Discord and sets the volume to 40". From then on "browser, gaming
 mode" does all of that. You can also write them in Settings, Rules, one per line. "What shortcuts do I have" shows them.

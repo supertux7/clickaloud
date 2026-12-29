@@ -1,10 +1,10 @@
 """The window. Start this one."""
-import base64, ctypes, getpass, os, re, sys, threading, time, traceback
+import base64, ctypes, getpass, os, re, subprocess, sys, threading, time, traceback
 
 os.environ.pop("PYTHONHOME", None)              # only our own start needs it, not the programs that get opened from here
 
 from PySide6.QtCore import QEvent, QLockFile, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut, QTextCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QColorDialog, QComboBox, QFileDialog, QFrame, QLineEdit, QMenu, QPushButton, QScrollArea,
                                QSizePolicy, QStackedWidget, QSystemTrayIcon, QTextEdit, QWidget)
@@ -16,6 +16,7 @@ import cursor
 import engine
 import keys
 import main
+import questions
 import storage
 import update
 import metro
@@ -24,8 +25,9 @@ from parts import (Bar, Choice, IconButton, KeyBox, Logo, Swatch, Switch, Words,
                    tray_icon)
 
 CALL = "Clickaloud-" + getpass.getuser()          # a second start uses this to wake up the first one
-IDEAS = ["Open YouTube and find lofi music", "Take a screenshot", "How full is my drive?", "Open Notepad and write a short poem"]
-TABS = ["General", "Browser", "Voice", "Rules", "Keys", "AI"]
+IDEAS = ["What can you do?", "Open YouTube and find lofi music", "How full is my drive?", "Open Notepad and write a poem about rain"]
+TABS = ["General", "Browser", "Voice", "Memory", "Rules", "Keys", "AI"]
+HOW_MUCH = ["Rarely", "When unsure", "Often"]
 
 
 def clock(s):
@@ -89,9 +91,10 @@ class Work(QFrame):
         top = row(gap=10)
         self.logo = Logo(20)
         self.logo.set_mode("think")
-        self.now = Words("Looking at the page", 14, "Medium")
+        self.now = Words("One moment", 14, "Medium")
         self.time = Words("0:00", 12, color=P.DIM)
         self.time.setWordWrap(False)
+        self.top = top
         top.addWidget(self.logo, 0, Qt.AlignTop)
         top.addWidget(self.now, 1)
         top.addWidget(self.time, 0, Qt.AlignTop)
@@ -130,7 +133,7 @@ class Work(QFrame):
 
     def label(self):
         n = self.count or len(self.steps)
-        self.more.setText(say("Hide steps" if self.open else f"Show {n} step" + "s" * (n != 1)))
+        self.more.setText(say("Hide steps" if self.open else f"Show {n} step" + "s" * (n != 1) if self.logo.mode == "think" else "Show steps"))
 
     def set_progress(self, text):
         self.progress.setText(text)
@@ -159,7 +162,8 @@ class Work(QFrame):
     def tick(self):
         self.time.setText(clock(time.time() - self.started))
 
-    def finish(self):
+    def finish(self, word="Done"):
+        """Shrinks to one line: Done in 4 steps, show, 0:12."""
         self.tick()
         self.logo.set_mode("rest")
         self.logo.color = P.DONE
@@ -167,7 +171,15 @@ class Work(QFrame):
         self.picture.hide()
         self.see.hide()
         self.progress.hide()
-        self.now.setText(f"Finished in {self.count or len(self.steps) or 1} step" + "s" * ((self.count or len(self.steps)) != 1))
+        n = self.count or len(self.steps) or 1
+        self.now.setText(f"{word} {'in' if word == 'Done' else 'after'} {n} step" + "s" * (n != 1))
+        self.now.setFont(font(13, "Medium"))
+        self.layout().setContentsMargins(16, 7, 16, 7)
+        self.label()
+        self.top.setAlignment(self.logo, Qt.AlignVCenter)
+        self.top.setAlignment(self.time, Qt.AlignVCenter)
+        self.bar.removeWidget(self.more)
+        self.top.insertWidget(2, self.more, 0, Qt.AlignVCenter)
         self.now.setStyleSheet(f"color: {P.DIM}; background: transparent;")
 
 
@@ -177,10 +189,22 @@ class Composer(QFrame):
 
     class Box(QTextEdit):
         enter, focus = Signal(), Signal(bool)
+        last, at = [], None                     # what was sent before, the up key brings it back
+
+        def recall(self, way):
+            at = len(self.last) if self.at is None else self.at
+            at = max(0, at + way)
+            self.at = at if at < len(self.last) else None
+            self.setPlainText(self.last[self.at] if self.at is not None else "")
+            self.moveCursor(QTextCursor.End)
 
         def keyPressEvent(self, e):
             if e.key() in (Qt.Key_Return, Qt.Key_Enter) and not e.modifiers() & Qt.ShiftModifier:
                 self.enter.emit()
+            elif e.key() == Qt.Key_Up and self.last and self.toPlainText() in ("", self.last[self.at] if self.at is not None else ""):
+                self.recall(-1)
+            elif e.key() == Qt.Key_Down and self.at is not None and self.toPlainText() == self.last[self.at]:
+                self.recall(1)
             else:
                 super().keyPressEvent(e)
 
@@ -232,8 +256,12 @@ class Composer(QFrame):
 
     def set_busy(self, busy):
         self.busy = busy
-        self.box.setPlaceholderText("Add something, like \"skip question 5\"" if busy else "Tell it what to do")
+        self.hold("")
         self.draw()
+
+    def hold(self, text):
+        """What is written in the empty box."""
+        self.box.setPlaceholderText(text or ("Add something, like \"skip question 5\"" if self.busy else "Tell it what to do"))
 
     def press(self):
         if self.busy and not self.box.toPlainText().strip():
@@ -244,6 +272,8 @@ class Composer(QFrame):
     def send(self):
         text = self.box.toPlainText().strip()
         if text:
+            Composer.Box.last = [x for x in self.box.last if x != text][-49:] + [text]
+            self.box.at = None
             self.box.clear()
             self.sent.emit(text)
 
@@ -258,7 +288,7 @@ class Chat(QScrollArea):
         self.v = column(inside, (0, 10, 12, 14) if P.METRO else (18, 10, 14, 14), 12)
         self.v.addStretch(1)
         self.setWidget(inside)
-        self.bubbles, self.stick = [], True
+        self.bubbles, self.stick, self.link = [], True, None
         bar = self.verticalScrollBar()
         bar.rangeChanged.connect(lambda lo, hi: bar.setValue(hi) if self.stick else None)
         bar.valueChanged.connect(lambda v: setattr(self, "stick", v >= bar.maximum() - 60))
@@ -282,10 +312,50 @@ class Chat(QScrollArea):
         self.add(f, Qt.AlignRight)
 
     def theirs(self, text, color=""):
-        w = Words(text, 15 if not P.METRO or not color else 13, color=color, select=True)
+        w = Words(text, 15 if not P.METRO or not color else 13, color=color, select=True).rich()
         if P.METRO and not color:               # its answers have a line in the accent color
             w.setStyleSheet(f"color: {P.TEXT}; background: transparent; border: 0 solid {P.ACCENT}; border-left-width: 3px; padding: 4px 0 4px 14px;")
         self.add(w)
+
+    def problem(self, text, details):
+        """What went wrong in plain words. The technical part only shows up when somebody wants it."""
+        f = QFrame()
+        v = column(f, gap=0)
+        v.addWidget(Words(text, 15 if not P.METRO else 13, color=P.BAD, select=True))
+        if details:
+            more = Words(details, 11, color=P.DIM, select=True)
+            more.hide()
+            h = row(gap=14)
+
+            def show():
+                more.setVisible(more.isHidden())
+                b.setText(say("Details" if more.isHidden() else "Hide details"))
+
+            def copy():
+                QApplication.clipboard().setText(f"{text}\n{details}\nClickaloud {main.VERSION}")
+                c.setText(say("Copied"))
+            b, c = button("Details", show, "link", 12), button("Copy", copy, "link", 12)
+            h.addWidget(b)
+            h.addWidget(c)
+            h.addStretch(1)
+            v.addLayout(h)
+            v.addWidget(more)
+        self.add(f)
+
+    def offer(self, text, press):
+        """A small link below the last message, like Undo. Only the newest one stays."""
+        self.no_offer()
+        self.link = button(text, press, "link", 12)
+        self.add(self.link, Qt.AlignLeft)
+
+    def no_offer(self):
+        if self.link:
+            try:
+                self.link.hide()
+                self.link.deleteLater()
+            except RuntimeError:
+                pass
+            self.link = None
 
     def most(self, part):
         return max(120, int((self.viewport().width() - 40) * part) - 28)
@@ -313,13 +383,15 @@ class Window(QWidget):
         self.setWindowTitle("Clickaloud")
         self.setMinimumSize(390, 640 if P.METRO else 520)
         self.moving, self.move_text, self.taken, self.look, self.changing, self.fresh, self.ticked = False, None, set(), None, "", False, 0.0
-        self.tray = None
+        self.tray, self.undone, self.restart = None, None, False
         self.build()
         self.make_tray()
         self.draw_state()
         self.came.connect(self.handle)
         self.keys = keys.Keys(lambda name: self.show_it("key", name))
         self.set_keys()
+        for combo, press in (("Esc", self.escape), ("Ctrl+N", self.new_chat), ("Ctrl+,", self.open_settings)):
+            QShortcut(QKeySequence(combo), self, press)
         self.timer = QTimer(self, interval=60, timeout=self.tick)
         self.timer.start()
         threading.Thread(target=self.prepare, daemon=True).start()
@@ -394,7 +466,8 @@ class Window(QWidget):
         names = column(gap=0)
         title = row(gap=6)
         title.addWidget(Words("Clickaloud", 15, "Semi"))
-        title.addWidget(Words("beta", 11, color=P.DIM), 0, Qt.AlignBottom)
+        if "beta" in main.VERSION:
+            title.addWidget(Words("beta", 11, color=P.DIM), 0, Qt.AlignBottom)
         title.addStretch()
         names.addLayout(title)
         self.status = Words("Starting", 12, color=P.DIM)
@@ -625,19 +698,24 @@ class Window(QWidget):
         if kind in ("you", "ai", "error", "aside", "note") or kind == "step" and not self.busy:
             self.said = (self.said + [(kind, str(text))])[-120:]
         if kind == "you":
+            self.chat.no_offer()
             self.middle.setCurrentWidget(self.chat)
             self.chat.mine(text)
             self.lift()
         elif kind == "ai":
-            self.end_work()
-            self.middle.setCurrentWidget(self.chat)
-            self.chat.theirs(text)
-            self.tell("Clickaloud", text)
+            if text == "Stopped." and self.work and self.work.steps:
+                self.end_work("Stopped")        # the card already says it
+            else:
+                self.end_work()
+                self.middle.setCurrentWidget(self.chat)
+                self.chat.theirs(text)
+                self.tell("Clickaloud", text)
         elif kind == "error":
-            log(str(text))
+            details = getattr(text, "details", "")
+            log(f"{text} {details}".strip())
             self.end_work()
             self.middle.setCurrentWidget(self.chat)
-            self.chat.theirs(str(text), P.BAD)
+            self.chat.problem(str(text), details)
             self.tell("Clickaloud has a problem", str(text))
         elif kind == "aside":                   # said between tasks
             self.middle.setCurrentWidget(self.chat)
@@ -645,6 +723,7 @@ class Window(QWidget):
             self.lift()
         elif kind == "note":
             self.end_work()
+            self.middle.setCurrentWidget(self.chat)
             self.chat.theirs(text, P.DIM)
         elif kind == "step":
             if self.busy:
@@ -672,9 +751,9 @@ class Window(QWidget):
             self.show_move(text)
         elif kind == "answered":
             if self.asking:
-                for b in self.asking.findChildren(QPushButton):
-                    b.hide()                    # answered, so nothing left to press
+                self.answered(self.asking)
                 self.asking = None
+                self.composer.hold("")
                 self.lift()
         elif kind == "busy":
             self.busy = True
@@ -688,6 +767,7 @@ class Window(QWidget):
             self.busy = False
             self.end_work()
             self.composer.set_busy(False)
+            self.offer_undo()
             if self.fresh:
                 QTimer.singleShot(0, self.new_chat)
             if self.restyle:
@@ -718,6 +798,7 @@ class Window(QWidget):
             self.changing, self.getting = "", None
             self.open_settings()
             self.model_note.setText(text)
+            self.model_note.show()
         elif kind == "got":
             self.show_get(text)
         elif kind == "pick":
@@ -751,14 +832,29 @@ class Window(QWidget):
             self.chat.v.removeWidget(self.work)
             self.chat.v.addWidget(self.work)
 
-    def end_work(self):
+    def end_work(self, word="Done"):
         if self.work:
             if self.work.steps:
-                self.work.finish()
+                self.work.finish(word)
             else:
                 self.work.hide()
                 self.work.deleteLater()
             self.work = None
+
+    def offer_undo(self):
+        """A link to take the last thing back, if that is possible."""
+        hands = self.app and self.app.hands
+        last = hands.history[-1] if hands and hands.history else None
+        if last and last is not self.undone and self.middle.currentWidget() is self.chat:
+            self.chat.offer("Undo", lambda: (self.chat.no_offer(), self.send("undo that")))
+        self.undone = last
+
+    def escape(self):
+        """Esc: stops the task, or goes back from the settings."""
+        if self.busy:
+            self.stop()
+        elif self.pages.currentWidget() is self.settings:
+            self.close_settings()
 
     # ---- new versions ----
     def look_for_updates(self, by_hand=False):
@@ -823,7 +919,23 @@ class Window(QWidget):
         f.setObjectName("ask")
         v = column(f, (16, 14, 16, 14), 11)
         v.addWidget(Words(text, 15, "Medium", P.TEXT if P.METRO else "#FFE9A0", select=True))
-        if kind == "question":
+        options = getattr(text, "options", ())
+        if kind == "question" and options:
+            low = column(gap=6)
+            line, room = None, 0
+            for x in options:                   # short ones next to each other, long ones below
+                b = button(x, lambda x=x: self.app.heard(x, typed=True), "pick" if x != questions.YOU_PICK else "", 13)
+                b.setText(x)                    # names keep their capital letters
+                need = b.sizeHint().width() + 6
+                if line is None or need > room:
+                    line, room = row(gap=6), max(220, min(self.chat.viewport().width() - 70, 620))
+                    low.addLayout(line)
+                    line.addStretch(1)
+                line.insertWidget(line.count() - 1, b)
+                room -= need
+            v.addLayout(low)
+            v.addWidget(Words("Or type something else, or just say it.", 12, color=P.DIM if P.METRO else "#C9BD8D"))
+        elif kind == "question":
             v.addWidget(Words("Type your answer, or just say it.", 13, color=P.DIM if P.METRO else "#C9BD8D"))
         else:
             h = row()
@@ -834,11 +946,25 @@ class Window(QWidget):
             h.addStretch(1)
             v.addLayout(h)
         self.asking = f
+        self.composer.hold("Type your answer" if kind == "question" else "")
+        self.composer.box.setFocus()
         self.middle.setCurrentWidget(self.chat)
         self.pages.setCurrentIndex(0)
         self.chat.stick = True
         self.chat.add(f)
         QApplication.alert(self)
+
+    @staticmethod
+    def answered(f):
+        """An answered question is only a quiet line from then on."""
+        words, *rest = f.findChildren(Words)
+        for x in rest + f.findChildren(QPushButton):
+            x.hide()
+        f.setObjectName("asked")
+        f.layout().setContentsMargins(0, 0, 0, 0)
+        words.setFont(font(13 if P.METRO else 14))
+        words.setStyleSheet(f"color: {P.DIM}; background: transparent;")
+        soft(f)
 
     def tick(self):
         level = self.ears.level if self.ears and self.stream and not self.muted else 0
@@ -850,7 +976,7 @@ class Window(QWidget):
             self.ticked = time.time()
             self.tiles.refresh("", getattr(self, "mode", "rest"))
         if self.ears and self.ears.failed:
-            self.show_it("error", f"Listening stopped working: {self.ears.failed}")
+            self.show_it("error", main.Trouble("I can't hear you any more. Is the microphone still plugged in? Turn it off and on again here.", self.ears.failed))
             self.ears.failed = None
 
     def draw_state(self):
@@ -920,7 +1046,7 @@ class Window(QWidget):
         try:                                    # really turns the microphone off, not just ignores it
             self.stream.stop() if self.muted else self.stream.start()
         except Exception as e:
-            self.show_it("error", f"Microphone problem: {e}")
+            self.show_it("error", main.Trouble("The microphone does not answer. Is it plugged in, and not used by another program?", e))
         if sound and not self.talking and self.cfg["speak"]:
             try:
                 self.sd.play(self.voice.tone(not self.muted), 24000)
@@ -1022,6 +1148,7 @@ class Window(QWidget):
         """Changes to another AI. Downloads it first if it is not here yet, and keeps the old one until the new one is complete."""
         if self.busy or self.moving or self.changing:
             self.model_note.setText("One moment, something else is still running. Stop the task first.")
+            self.model_note.show()
             return
         new = {**self.cfg, "model": name}
         if engine.complete(new):
@@ -1030,6 +1157,7 @@ class Window(QWidget):
         room, gb = storage.free(storage.folder(self.cfg)), engine.MODELS[name]["gb"] + 1
         if room < gb:
             self.model_note.setText(f"That needs {gb} GB, but only {room:.0f} GB are free there. Move the AI files to another folder first, or delete something.")
+            self.model_note.show()
             return
         self.changing = name
         engine.HOLD.clear()
@@ -1253,6 +1381,13 @@ class Window(QWidget):
             bar.addWidget(chips[name])
         bar.addStretch(1)
         v.addLayout(bar)
+        bar_ = QFrame()
+        bar_.setObjectName("ask")
+        h = row(bar_, (16, 9, 10, 9), 10)
+        h.addWidget(Words("This needs a restart to take effect.", 13, "Medium", P.TEXT if P.METRO else "#FFE9A0"), 1)
+        h.addWidget(button("Restart now", self.start_again, "main", 13))
+        bar_.setVisible(self.restart)
+        v.addWidget(bar_)
 
         def tab(name):
             parts[name] = QWidget(inside)
@@ -1306,13 +1441,20 @@ class Window(QWidget):
             g.addWidget(box)
             return box
 
-        def switch(key, title, again=False, state=False):
+        def again():
+            """Something changed that only counts after a restart."""
+            self.restart = True
+            bar_.show()
+
+        def switch(key, title, again_=False, state=False, start=False):
             def change(on):
                 self.save(**{key: on})
+                if start:
+                    again()
                 if state:
                     self.draw_state()
                     self.pin()
-                if again and self.app:
+                if again_ and self.app:
                     self.app.reopen = True      # used from the next task on
             return Switch(self.cfg[key], change, title)
 
@@ -1331,15 +1473,16 @@ class Window(QWidget):
         h.addWidget(button("Other", self.other_color, "", 13))
         g.addLayout(h)
         g.addSpacing(12)
-        g = group("This PC")
-        g.setContentsMargins(18, 6, 16, 14)
         line(g, "Always on top", "This window stays in front. The AI does not see it and clicks right through it.", switch("on_top", "Always on top", state=True))
+        g = group("What it may do")
+        g.setContentsMargins(18, 6, 16, 14)
         line(g, "Use the whole PC", "Programs, files, settings and commands, with its own pointer. It asks before it deletes, sends, buys, installs or changes "
-             "something. Counts from the next start.", switch("whole_pc", "Use the whole PC"))
+             "something. Off means only the browser.", switch("whole_pc", "Use the whole PC", start=True))
         line(g, "YOLO mode", "It never asks and just does it, also sending, deleting and installing. Only buying things and wiping disks stay off, and "
              "it still never types passwords. Stop it with the stop button or your shortcut.", switch("yolo", "YOLO mode", state=True))
-        g.addWidget(Words("Places it must never open, one per line, like D: or a folder name. Passwords, wallets and bank sites are always off limits. "
-                          "Counts from the next start.", 12, color=P.DIM))
+        g.addSpacing(6)
+        g.addWidget(Words("Places it must never open", 14, "Medium"))
+        g.addWidget(Words("One per line, like D: or a folder name. Passwords, wallets and bank sites are always off limits.", 12, color=P.DIM))
         g.addSpacing(8)
         no = QTextEdit()
         no.setFont(font(14))
@@ -1349,8 +1492,10 @@ class Window(QWidget):
         no.setStyleSheet(P.box_style())
         no.setPlaceholderText("My private folder")
         no.setPlainText(self.cfg["closed"])
-        no.textChanged.connect(lambda: self.save(closed=no.toPlainText()))
+        no.textChanged.connect(lambda: (self.save(closed=no.toPlainText()), again()))
         g.addWidget(no)
+        g = group("Updates")
+        g.setContentsMargins(18, 6, 16, 8)
         self.update_note = line(g, "Automatic updates", f"This is version {main.VERSION}. It looks for new ones by itself and asks before it puts one in.",
                                 switch("updates", "Automatic updates"))
         h = row()
@@ -1358,9 +1503,6 @@ class Window(QWidget):
         h.addStretch(1)
         g.addLayout(h)
         g.addSpacing(8)
-        n = self.app.learned if self.app else None
-        line(g, "What it learned", f"{n.count()} things: ways that worked, facts and lessons from mistakes. It gets faster with them." if n else "Nothing yet.",
-             button("Open", lambda: os.startfile(main.HERE / "learned.json") if os.name == "nt" and (main.HERE / "learned.json").exists() else None, "", 13))
 
         tab("Browser")
         g = group("Browser")
@@ -1376,8 +1518,8 @@ class Window(QWidget):
             pick.setStyleSheet(P.pick_style())
             pick.addItems([n.capitalize() for n in found] + ["My default"] * bool(self.cfg["whole_pc"]))
             pick.setCurrentText(self.name.capitalize() or "My default")
-            pick.currentTextChanged.connect(lambda n: self.save(browser="default" if n == "My default" else n.lower(), browser_path=""))
-            line(g, "Which one", "Counts from the next start.", pick)
+            pick.currentTextChanged.connect(lambda n: (self.save(browser="default" if n == "My default" else n.lower(), browser_path=""), again()))
+            line(g, "Which one", "For everything it does on websites.", pick)
 
         tab("Voice")
         g = group("Voice")
@@ -1413,6 +1555,50 @@ class Window(QWidget):
         h.addWidget(self.teach_button, 0, Qt.AlignVCenter)
         g.addLayout(h)
 
+        tab("Memory")
+        g = group("Questions")
+        much = QComboBox()
+        much.setFont(font(13, "Medium"))
+        much.setStyleSheet(P.pick_style())
+        much.addItems(HOW_MUCH)
+        much.setCurrentIndex(max(0, min(2, int(self.cfg["questions"]))))
+        much.currentIndexChanged.connect(lambda i: self.save(questions=i))
+        line(g, "How much it asks", "When unsure: it asks if something can mean different things, like which launcher or what a poem is about. "
+             "It always asks before it deletes, sends or buys, no matter what is set here.", much)
+        app = self.app
+        picks = list(app.picks.all.items()) if app else []
+        g = group("What you picked")
+        for k, x in picks:
+            name = app.picks.label(k)
+            name = name.removeprefix("your ").removeprefix("the ")
+            line(g, x, name[:1].upper() + name[1:] if not k.startswith("open ") else f"When you say {name}",
+                 button("Forget", lambda k=k: (app.picks.set(k, None), self.settings_again()), "", 13))
+        if not picks:
+            line(g, "Nothing yet", "When it asks which program you want for something, it remembers your answer here.")
+        g = group("What you told it")
+        told = app.learned.told() if app else []
+        for x in told:
+            line(g, x, "", button("Forget", lambda x=x: (app.learned.forget(x), self.settings_again()), "", 13))
+        if not told:
+            line(g, "Nothing yet", "Say \"remember that my music folder is on the desktop\".")
+        g = group("About you")
+        g.setContentsMargins(18, 14, 16, 14)
+        g.addWidget(Words("Facts it may use to answer questions about you. No passwords or card numbers.", 12, color=P.DIM))
+        g.addSpacing(8)
+        self.about = paper(g, "about_me.txt", "My favorite game is...")
+        g = group("What it learned by itself")
+        n = app.learned.count() - len(told) if app else 0
+
+        def clean_slate():
+            if sure.text() == say("Really?"):
+                app.learned.clear()
+                self.settings_again()
+            else:
+                sure.setText(say("Really?"))
+        sure = button("Forget all", clean_slate, "", 13)
+        sure.setEnabled(bool(n))
+        line(g, f"{n} thing" + "s" * (n != 1), "Ways that worked, facts and lessons from mistakes. It gets faster with them. Forget them if it keeps doing something wrong.", sure)
+
         tab("Rules")
         g = group("Your rules")
         g.setContentsMargins(18, 14, 16, 6)
@@ -1428,12 +1614,6 @@ class Window(QWidget):
                           "opens Steam and Discord\".", 12, color=P.DIM))
         g.addSpacing(8)
         paper(g, "my_shortcuts.txt", "gaming mode: open Steam, open Discord, volume 40")
-
-        g = group("About you")
-        g.setContentsMargins(18, 14, 16, 14)
-        g.addWidget(Words("Facts it may use to answer questions about you. No passwords or card numbers.", 12, color=P.DIM))
-        g.addSpacing(8)
-        self.about = paper(g, "about_me.txt", "My favorite game is...")
 
         tab("Keys")
         g = group("Shortcuts")
@@ -1479,6 +1659,7 @@ class Window(QWidget):
             b.setEnabled(name != used)
             line(g, m["title"] + ", recommended" * (name == "qwen4"), m["about"] + ("" if here else f" {m['gb']} GB download."), b)
         self.model_note = Words("", 12, color=P.BAD)
+        self.model_note.hide()
         g.addWidget(self.model_note)
         g.addSpacing(8)
         g = group("AI")
@@ -1511,6 +1692,24 @@ class Window(QWidget):
         go(getattr(self, "tab", TABS[0]))
         self.settings.setWidget(inside)
         self.pages.setCurrentWidget(self.settings)
+
+    def settings_again(self):
+        """Draws the settings again, at the same place."""
+        at = self.settings.verticalScrollBar().value()
+        self.pages.setCurrentIndex(0)
+        self.open_settings()
+        QTimer.singleShot(0, lambda: self.settings.verticalScrollBar().setValue(at))
+
+    def start_again(self):
+        """Closes the app and opens it again."""
+        exe = main.HERE / "Clickaloud.exe"
+        what = [str(exe)] if exe.exists() else [sys.executable, str(main.HERE / "gui.py")]
+        try:
+            subprocess.Popen(what + ["--again"], cwd=str(main.HERE), close_fds=True)
+        except OSError as e:
+            self.show_it("error", main.Trouble("I could not restart. Close me and open me again.", e))
+            return
+        self.close()
 
     def drop_old(self, b, small, name, files):
         """Deletes a model from an earlier version, after a second press."""
@@ -1675,7 +1874,7 @@ class Window(QWidget):
             self.show_it("error", str(e))
         except Exception:
             log(traceback.format_exc())
-            self.show_it("error", "Something went wrong while starting. The details are in log.txt.")
+            self.show_it("error", main.Trouble("Something went wrong while starting. Close me and open me again.", traceback.format_exc()[-900:]))
 
     def wake_engine(self, test=False):
         try:
@@ -1699,7 +1898,7 @@ class Window(QWidget):
             self.show_it("error", str(e))
         except Exception as e:
             self.show_it("engine", "The AI is not running")
-            self.show_it("error", f"The AI did not start: {e!r}"[:300])
+            self.show_it("error", main.trouble(e, "The AI did not start. Close me and open me again. If that does not help, restart the PC."))
 
     def load_voice(self):
         try:
@@ -1711,7 +1910,7 @@ class Window(QWidget):
             if self.cfg["mic"]:
                 self.open_mic()
         except Exception as e:                  # typing still works without sound
-            self.show_it("error", f"Voice is not working, but you can type. {e!r}"[:300])
+            self.show_it("error", main.Trouble("Voice is not working, but you can type. Closing me and opening me again often helps.", repr(e)))
         self.show_it("ready")
 
     def open_mic(self):
@@ -1744,7 +1943,7 @@ class Window(QWidget):
         except Exception as e:
             if self.ears:
                 self.ears.deaf_until = 0.0
-            self.show_it("error", f"Could not play sound: {e}")
+            self.show_it("error", main.Trouble("I could not play a sound. Is a speaker connected?", e))
         finally:
             self.show_it("talking", "")
 
@@ -1812,7 +2011,7 @@ def start(make=Window):
     qt.setWindowIcon(app_icon())
     qt.setQuitOnLastWindowClosed(False)         # it lives on next to the clock
     lock = QLockFile(str(main.HERE / "app.lock"))
-    if not lock.tryLock(200):
+    if not lock.tryLock(25000 if "--again" in sys.argv else 200):       # --again: the one before is still closing
         if os.name == "nt":                     # lets the first one come to the front
             ctypes.windll.user32.AllowSetForegroundWindow(-1)
         call = QLocalSocket()

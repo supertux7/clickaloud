@@ -1,0 +1,342 @@
+"""Short questions before it starts, when a request can mean different things: which launcher, which music app, what the poem is about.
+Decided here in plain code, so it takes no time. What the user picks for a kind of program is remembered, so it asks that only once."""
+import difflib, json, re
+
+import instant
+import limits
+import programs
+
+YOU_PICK = "You pick"
+ANY = re.compile(r"(?:you|just) (?:pick|choose|decide)(?: (?:one|for me|something))?|(?:i )?(?:don't|do not|dont) (?:care|mind|know)|doesn't matter|does not matter|whatever|whichever|any(?:thing|one| of them)?|"
+                 r"surprise me|up to you|no idea|either(?: one)?|random|something")
+DROP = re.compile(r"(?:never ?mind|forget (?:it|about it)|cancel(?: (?:it|that))?|stop|none(?: of (?:them|those|these))?|nothing|don't|no(?: thanks)?|leave it)")
+OPEN = r"(?:open(?: up)?|start(?: up)?|launch|run|play|bring up|pull up|go to|load(?: up)?)"
+WEB = " in the browser"
+
+
+class Ask(str):
+    """A question with answers to pick from. It is still a normal text for everything that does not know about that."""
+    options = ()
+
+    def __new__(cls, text, options=()):
+        me = super().__new__(cls, text)
+        me.options = tuple(options)
+        return me
+
+    def aloud(self):
+        """How it is said."""
+        known = [x for x in self.options if x != YOU_PICK]
+        if not known or len(known) > 5:
+            return str(self)
+        return f"{self} {', '.join(known[:-1])}{', or ' if len(known) > 2 else ' or ' if len(known) > 1 else ''}{known[-1]}?"
+
+
+def group(key, label, ask, trigger, names, web=(), generic=""):
+    return {"key": key, "label": label, "ask": ask, "trigger": re.compile(trigger, re.I), "names": names, "web": web, "generic": re.compile(generic, re.I) if generic else None}
+
+
+# Things that several programs can do. names: what may be installed. web: works without a program.
+GROUPS = [
+    group("minecraft", "the Minecraft launcher", "Which launcher should I use for Minecraft?",
+          rf"\b{OPEN}\b[^.]*\bminecraft\b(?!\.net|\S*\.\w| (?:website|site|web ?page|videos?|wiki|music|song|trailer|movie|server|folder|mods?|screenshots?|worlds?))", programs.ALSO["minecraft"]),
+    group("music", "your music app", "Where should I play music?",
+          r"\b(?:play|put on|start|turn on|listen to|hear)\b (?:me )?(?:some|a bit of|any|my) (?:music|songs?|tunes|playlists?)\b(?! video)|\bput on music\b|\blisten to music\b|\bopen my music(?: app| player)?\b",
+          ["spotify", "apple music", "feishin", "youtube music", "tidal", "deezer", "amazon music", "supersonic", "jellyfin media player", "plexamp", "foobar2000", "musicbee", "winamp", "aimp",
+           "qobuz", "soundcloud"], ["YouTube"], rf"(?:{OPEN}) my music(?: app| player)?"),
+    group("message", "the app for messages", "In which app should I send it?",
+          r"\b(?:send|write|shoot)\b(?: \w+){0,3} (?:message|dm|text)\b|(?:^|\b(?:and|then) )(?:message|text|dm) (?!box|file|document|editor|field|size|color)(?:my |to )?\w+",
+          ["discord", "whatsapp", "telegram", "telegram desktop", "slack", "microsoft teams", "signal", "messenger", "element", "phone link"], []),
+    group("email", "your email", "Where is your email?",
+          r"\b(?:check|open|read|write|send|show|reply|answer|delete|look (?:at|through)|new|unread|do i have)\b[^.]*\b(?:e-?mails?|inbox)\b(?! (?:address|field|box|button))", ["outlook", "outlook (new)", "outlook classic", "thunderbird", "proton mail", "mailbird", "em client", "mail"], ["Gmail", "Outlook"],
+          rf"(?:{OPEN}|check|show me|read) (?:my |the )?(?:e-?mails?|inbox)"),
+    group("notes", "your notes app", "Which app should I use for notes?",
+          r"\b(?:take|make|write|open|add|create|start|jot down)\b (?:a |an |some |my |me a |another )?(?:quick |new |short )?notes?\b(?! ?pad)", ["obsidian", "onenote", "notion", "sticky notes", "joplin", "evernote",
+                                                                                                                       "standard notes", "logseq", "simplenote", "notepad"], [], rf"(?:{OPEN}) my notes(?: app)?"),
+    group("code", "your code editor", "Which editor should I use for code?",
+          r"\b(?:code|coding|programming) (?:editor|program|app)\b|\bmy (?:ide|editor)\b", ["visual studio code", "cursor", "vscodium", "zed", "pycharm", "pycharm community edition", "intellij idea",
+                                                                                          "visual studio 2022", "visual studio 2026", "sublime text", "notepad++", "webstorm", "rider", "neovide", "windsurf"], [],
+          rf"(?:{OPEN}) (?:my |the |a )?(?:(?:code|coding|programming) (?:editor|program|app)|ide|editor)"),
+    group("browser", "your browser", "Which browser do you want?", rf"\b{OPEN} (?:my|the|a) (?:web ?|internet )?browser\b",
+          ["librewolf", "firefox", "google chrome", "brave", "chromium", "microsoft edge", "opera", "opera gx", "vivaldi", "zen", "zen browser", "waterfox", "arc"], [],
+          rf"(?:{OPEN}) (?:my|the|a) (?:web ?|internet )?browser"),
+    group("picture editor", "your picture editor", "Which program should I use for pictures?",
+          r"\b(?:edit|crop|resize|rotate|retouch|draw on|cut out)\b[^.]*\b(?:photo|picture|image|pic|logo)s?\b|\b(?:photo|picture|image) (?:editor|editing program)\b",
+          ["adobe photoshop", "gimp", "krita", "paint.net", "affinity photo", "affinity photo 2", "affinity", "photopea", "paint", "photos"], [], rf"(?:{OPEN}) (?:my |the |a )?(?:photo|picture|image) editor"),
+    group("video editor", "your video editor", "Which program should I use for videos?",
+          r"\b(?:edit|cut|trim|render)\b[^.]*\b(?:video|clip|footage)s?\b|\bvideo editor\b", ["davinci resolve", "adobe premiere pro", "capcut", "kdenlive", "shotcut", "clipchamp", "microsoft clipchamp",
+                                                                                            "vegas pro", "filmora", "openshot"], [], rf"(?:{OPEN}) (?:my |the |a )?video editor"),
+    group("3d", "your 3D program", "Which 3D program should I use?",
+          r"\b(?:cad|3d) (?:program|app|software|modell?ing program)\b|\b(?:make|model|design|create)\b[^.]*\b3d (?:model|print|object|part)\b",
+          ["autodesk fusion", "autodesk fusion 360", "fusion 360", "fusion", "freecad", "blender", "solidworks", "onshape", "openscad", "sketchup", "plasticity"], ["Tinkercad"],
+          rf"(?:{OPEN}) (?:my |the |a )?(?:cad|3d) (?:program|app|software)"),
+    group("documents", "the app for documents", "Where should I write it?",
+          r"\b(?:write|start|create|make|type(?: up)?)\b (?:me )?(?:a|an|my|the) (?:\w+ ){0,2}(?:essay|letter|report|document|resume|cv|cover letter|article)\b",
+          ["word", "libreoffice writer", "onlyoffice", "wps office", "notepad"], ["Google Docs"]),
+    group("spreadsheet", "the app for tables", "Where should I make the table?",
+          r"\b(?:make|create|start|open)\b (?:me )?(?:a|an|my) (?:\w+ ){0,2}(?:spreadsheet|excel sheet|budget table)\b", ["excel", "libreoffice calc", "onlyoffice"], ["Google Sheets"]),
+    group("slides", "the app for presentations", "Where should I make the presentation?",
+          r"\b(?:make|create|start)\b (?:me )?(?:a|an|my) (?:\w+ ){0,2}(?:presentation|slide ?show|slide deck|power ?point)\b", ["powerpoint", "libreoffice impress"], ["Google Slides"]),
+    group("calendar", "your calendar", "Which calendar do you use?", r"\b(?:check|open|show|add|put|what is|what's|look at)\b[^.]*\bcalendar\b|\b(?:add|make|create) (?:an |a )?(?:appointment|event)\b",
+          ["outlook", "outlook (new)", "calendar", "proton calendar", "thunderbird"], ["Google Calendar"], rf"(?:{OPEN}|check|show me) (?:my |the )?calendar"),
+    group("record", "the program for recordings", "What should I record with?", r"\brecord(?:ing)?\b[^.]*\b(?:screen|game(?:play)?|clip)\b|\bscreen record", ["obs studio", "sharex", "medal", "nvidia app",
+                                                                                                                  "amd software: adrenalin edition", "game bar", "xbox game bar", "snipping tool"], []),
+]
+BY_KEY = {g["key"]: g for g in GROUPS}
+SITE = {"YouTube": "youtube.com", "Gmail": "mail.google.com", "Outlook": "outlook.live.com", "Google Docs": "docs.google.com", "Google Sheets": "sheets.google.com",
+        "Google Slides": "slides.google.com", "Google Calendar": "calendar.google.com", "Tinkercad": "tinkercad.com"}
+MAKE = r"(?:write|make|create|compose|come up with|give me|tell me)(?: me| us)?"
+
+# Something is missing: (what was said, the question, answers to pick from, how the whole request then sounds). {0} is what was said, {a} the answer.
+MISSING = [
+    (rf"(?:play|open|start|launch) (?:a|some|any|my) games?|(?:let's|i want to|i wanna) (?:play|game)(?: (?:a game|something))?|play something", "Which game?", "games", "open {a}"),
+    (r"(?:play|watch|find|open|show|put on)(?: me)? (?:a|some|any|another) (?:youtube )?(?:videos?|movies?|shows?)(?: on youtube)?|(?:play|watch|put on) something(?: on youtube)?|"
+     r"(?:go (?:on|to) youtube|open youtube) and (?:play|watch|find|open|put on) (?:a|some|any) videos?",
+     "What kind of video?", ["Something funny", "Gaming", "Music", "Something to learn"], "search YouTube for: {a}. Then play the first video that fits and is not an ad"),
+    (r"(?:search|look|google)(?: up)?(?: for)?(?: something)?(?: (?:up|on google|on the web|online))?|do a (?:web |google )?search", "What should I search for?", [], "search the web for {a}"),
+    (rf"(?:(?:open|start) (?:notepad|word|a document) and )?{MAKE} (?:a|an|another) (?:\w+ )?(poem|story|essay|song|speech|report|letter|joke|article|paragraph|summary|rap|haiku|script)", "What should it be about?",
+     [], "{0} about {a}"),
+    (r"(?:send|write)(?: someone| somebody)? (?:a|an) (?:message|dm|text|e-?mail)|(?:message|text|e-?mail) (?:someone|somebody|a friend)", "Who is it for, and what should it say?", [], "{0}. For whom and what it says: {a}"),
+    (r"(?:make|create|add)(?: me)? (?:a|another|new)(?: new)? folder(?: (?:on|in) (?:my |the )?\w+)?", "What should the folder be called?", [], "{0} called \"{a}\""),
+    (r"(?:make|create)(?: me)? (?:a|another|new)(?: new)? (?:text )?(?:file|document)(?: (?:on|in) (?:my |the )?\w+)?", "What should be in it?", ["Leave it empty"], "{0}. What is in it: {a}"),
+    (r"(?:install|download|get)(?: me)? (?:something|a (?:program|game|app)|an app|some (?:apps?|programs?|games?))", "What should I get?", [], "download and install {a}"),
+    (r"(?:change|set)(?: up)? (?:my|the) (?:desktop )?(?:wallpaper|background)(?: picture)?", "What should it be?", ["One of my pictures", "A plain color", "Open the settings"], "{0}. The user wants: {a}"),
+    (r"(?:set|start|make)(?: me)? (?:a |an )?(?:timer|alarm)", "For how long, or for what time?", ["5 minutes", "10 minutes", "30 minutes", "1 hour"], "{0} for {a}"),
+    (r"(?:remind me|set (?:a |me a )?reminder)", "What should I remind you of, and when?", [], "set a reminder in the Windows clock or calendar: {a}"),
+    (r"(?:change|set|adjust) (?:the |my )?(?:volume|sound)", "How loud, from 0 to 100?", ["20", "50", "80"], "set the volume to {a}"),
+    (r"(?:change|switch) (?:the |my |to )?(?:windows )?(?:theme|colou?r mode|dark mode or light mode)", "Dark or light?", ["Dark", "Light"], "turn on {a} mode in the Windows settings"),
+    (r"close (?:everything|all(?: of)?(?: my| the)? (?:windows|programs|apps)|all of (?:it|them))", "Really all of it? Programs with unsaved work will ask you first.", ["Close all of it", "All but my browser"],
+     "{0}. The user wants: {a}"),
+    (r"(?:clean(?: up)?|tidy(?: up)?|organi[sz]e|sort) (?:up )?(?:my |the )?(?P<where>desktop|downloads?(?: folder)?|documents|pictures|files|pc|computer)(?: up)?", "How should I tidy it up?",
+     ["Sort into folders by kind", "Put old files into one folder", "Only tell me what is in there"], "{0}: {a}. Delete nothing"),
+    (r"(?:move|rename|copy|delete|remove|open|send|share) (?:a|some|the|my) (?:file|folder|document|picture|photo)s?", "Which one?", [], "{0}. Which one: {a}"),
+    (r"(?:uninstall|remove) (?:a|some) (?:programs?|apps?|games?)", "Which one?", [], "uninstall {a}"),
+    (r"(?:fix|repair) (?:it|this|my (?:pc|computer)|the problem)|help(?: me)?(?: with something)?|(?:do|try) something|i need help", "What is it about?", [], "{0}. It is about: {a}"),
+    (r"(?:translate|summari[sz]e)(?: (?:something|a text))?", "What should I take?", ["What is on the screen", "The page in my browser"], "{0}: {a}"),
+    (r"(?:take|do) (?:a|my) (?:quiz|test)", "Which one, and where is it?", ["The one on the screen"], "do the quiz: {a}"),
+]
+MISSING = [(re.compile(p), q, o, t) for p, q, o, t in MISSING]
+NUMBER = {"first": 1, "1st": 1, "one": 1, "second": 2, "2nd": 2, "two": 2, "third": 3, "3rd": 3, "three": 3, "fourth": 4, "4th": 4, "four": 4, "fifth": 5, "5th": 5, "five": 5, "sixth": 6, "six": 6}
+
+
+def simple(text):
+    return " ".join(re.findall(r"[a-z0-9+#.']+", str(text).lower().replace("\u2019", "'"))).strip(". ")
+
+
+def match(said, options):
+    """Which of the answers was meant, or None."""
+    t = re.sub(r"^(?:um |uh |the |use |with |in |on |i want |let's use |let's take |take |just |go with |please |my |that one |a )+|(?: please| one| app| program)+$", "", simple(said))
+    known = [x for x in options if x != YOU_PICK]
+    names = {x: simple(x.replace(WEB, "")) for x in known}
+    if not t:
+        t = simple(said)
+    for x, n in names.items():
+        if t in (n, simple(x)):
+            return x
+    if t in ("last", "last one") and known:
+        return known[-1]
+    n = int(t) if t.isdigit() else NUMBER.get(re.sub(r"^number ", "", t), 0)
+    if 0 < n <= len(known) and t not in names.values():
+        return known[n - 1]
+    inside = [x for x, n in names.items() if n and (re.search(rf"\b{re.escape(n)}\b", t) or len(t) > 2 and re.search(rf"\b{re.escape(t)}", n))]
+    if len(inside) == 1:
+        return inside[0]
+    if "browser" in t:
+        web = [x for x in known if x.endswith(WEB)]
+        if len(web) == 1:
+            return web[0]
+    joined = t.replace(" ", "")
+    inside = [x for x, n in names.items() if len(joined) > 3 and joined in re.sub(r"[ .]", "", n)]       # "beam ng" is BeamNG.drive
+    if len(inside) == 1:
+        return inside[0]
+    best = max(names, key=lambda x: difflib.SequenceMatcher(None, joined, names[x].replace(" ", "")).ratio(), default=None)
+    return best if best and difflib.SequenceMatcher(None, joined, names[best].replace(" ", "")).ratio() >= 0.7 else None
+
+
+class Picks:
+    """What the user picked, in a small file: {"minecraft": "Prism Launcher"}."""
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.all = {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            self.all = {}
+        self.tell()
+
+    def tell(self):
+        programs.PICKED = {k: v for k, v in self.all.items() if k in programs.ALSO}
+
+    def set(self, key, value):
+        if value:
+            self.all[key] = value
+        else:
+            self.all.pop(key, None)
+        self.tell()
+        try:
+            self.path.write_text(json.dumps(self.all, indent=2, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    @staticmethod
+    def label(key):
+        return BY_KEY[key]["label"] if key in BY_KEY else f"\"{key[5:]}\"" if key.startswith("open ") else key
+
+
+def there(g, menu):
+    """The programs of this group that are installed, with the names they have on this PC, and what works in the browser."""
+    out, have = [], {programs.plain(n).replace(" ", ""): n for n, _ in reversed(menu)}
+    for x in g["names"]:
+        n = have.get(programs.plain(x).replace(" ", ""))
+        if n and n not in out and not limits.closed(n):
+            out.append(n)
+    return out[:7] + [f"{x}{WEB}" for x in g["web"]]
+
+
+def named(g, task):
+    """Did the user already say with what?"""
+    t = f" {simple(task)} "
+    every = [programs.plain(x) for x in g["names"]] + [simple(x) for x in g["web"]] + ["browser", "website", "terminal", "powershell", "google drive"]
+    return any(x and f" {x} " in t for x in every if x != g["key"] and not (g["key"] == "browser" and x == "browser") and x not in ("mail", "calendar", "photos"))
+
+
+def kind_of(words, menu=()):
+    """The group that somebody means with "my launcher", "music" or "minecraft"."""
+    t = simple(words)
+    t = re.sub(r"^(?:my |the |which |what )+", "", t)
+    for g in GROUPS:
+        if t in (g["key"], simple(g["label"]), re.sub(r"^(?:the |your )", "", simple(g["label"]))) or g["key"] in t.split():
+            return g
+    more = {"launcher": "minecraft", "songs": "music", "messages": "message", "texts": "message", "messaging": "message", "chat": "message", "mail": "email", "emails": "email", "note": "notes", "coding": "code", "editor": "code",
+            "pictures": "picture editor", "photos": "picture editor", "images": "picture editor", "videos": "video editor", "cad": "3d", "essays": "documents", "document": "documents",
+            "writing": "documents", "tables": "spreadsheet", "spreadsheets": "spreadsheet", "presentations": "slides", "recording": "record"}
+    key = next((more[w] for w in t.split() if w in more), None)
+    return BY_KEY.get(key)
+
+
+def change(text, picks, menu):
+    """"Use CurseForge for Minecraft", "ask me again about music". Returns what to say, or None if it is about something else."""
+    t = instant.clean(text)
+    m = re.fullmatch(r"(?:always |from now on )?(?:use|take|open) (.{2,40}?) (?:for|as) (.{2,40}?)(?: (?:from now on|always|by default|again))?", t)
+    if m:
+        g = kind_of(m[2])
+        if g:
+            options = there(g, menu)
+            hit = match(m[1], options) or next((n for n, _ in menu if programs.plain(n) == programs.plain(m[1])), None)
+            if hit and re.fullmatch(r"(?:my |the )?[\w ]{2,24}", m[2]):
+                picks.set(g["key"], hit)
+                return f"Okay, {hit} is {g['label']} from now on."
+    m = re.fullmatch(r"(?:ask me again|ask again|forget|change|reset|forget about)(?: (?:about|for|which|what))?(?: (.{2,50}))", t)
+    if m:
+        g = kind_of(m[1])
+        key = g["key"] if g else next((k for k in picks.all if k.startswith("open ") and k[5:] in m[1]), None)
+        if key and key in picks.all:
+            old = picks.all[key]
+            picks.set(key, None)
+            return f"Okay, I forgot that it was {old}. I'll ask you next time."
+    return None
+
+
+def games(menu):
+    return [n for n, i in menu if i.startswith(programs.RUN + "steam:")][:6]
+
+
+def find(task, menu, picks, windows=None, much=1):
+    """The questions for this request: [{key, ask, options, use}]. key: remembered under this name, or ''. use(answer) gives (request, hint)."""
+    out, t = [], instant.clean(task)
+    if len(t) > 400 or re.match(r"(?:click|press|type|scroll|select|hover|copy|paste|drag|hit|tap|read|what|who|why|how|when|where|is|are|does|did)\b", t):
+        return out
+    for g in GROUPS:
+        if not g["trigger"].search(t) or named(g, t):
+            continue
+        options = there(g, menu)
+        old = picks.all.get(g["key"])
+        if old and (old in options or any(n == old for n, _ in menu)):
+            out.append({"key": "", "ask": None, "options": (), "use": lambda a, g=g, old=old: with_program(task, t, g, old)})
+        elif len(options) > 1:
+            use = lambda a, g=g: with_program(task, t, g, a)
+            out.append({"key": g["key"], "ask": g["ask"] if much else None, "options": options, "use": use})
+        elif len(options) == 1:
+            out.append({"key": "", "ask": None, "options": (), "use": lambda a, g=g, one=options[0]: with_program(task, t, g, one)})
+        elif g["key"] == "minecraft" and menu and much:
+            out.append({"key": "", "ask": "I can't find Minecraft or a launcher for it on this PC. What should I do?", "options": ["Open minecraft.net", "Look for it anyway"],
+                        "use": lambda a: ("open minecraft.net", "") if a == "Open minecraft.net" else (task, "")})
+        break
+    if not much:
+        return out
+    for pattern, ask, options, form in MISSING:
+        if pattern.fullmatch(t):
+            options = games(menu) if options == "games" else options
+            out.append({"key": "", "ask": ask, "options": options, "missing": True, "use": lambda a, form=form: (form.replace("{0}", t).replace("{a}", a), "")})
+            break
+    if out:
+        return out
+    m = re.fullmatch(rf"(?:open|start|launch) (?:the |my )?([\w .+#-]{{3,40}})", t)
+    if m and not re.search(r"\b(?:and|then|website|site|folder|tab)\b", m[1]):
+        name = programs.plain(m[1])
+        same = sorted({n for n, _ in menu if re.match(rf"{re.escape(name)}\b", programs.plain(n)) and not programs.NOT.search(n) and
+                       not re.search(r"help|readme|website|documentation|manual|private browsing|safe mode", n, re.I)}, key=lambda n: (len(n), n))
+        if len(same) > 1 and not any(programs.plain(n) == name for n in same) and name not in instant.ALSO and name not in instant.FOLDERS and not programs.other(name, menu):
+            key, old = f"open {name}", picks.all.get(f"open {name}")
+            use = lambda a: (f"open {a}", "")
+            out.append({"key": key, "ask": None if old in same else "Which one do you mean?", "options": same[:7], "use": use} if old not in same else
+                       {"key": "", "ask": None, "options": (), "use": lambda a: (f"open {old}", "")})
+    m = re.fullmatch(r"(?:close|quit|exit) (?:the |my )?([\w .+#-]{3,30}?)(?: window)?", t)
+    if m and windows and not re.search(r"\b(?:and|tab|tabs|all|every|everything|it|this|that)\b", m[1]):
+        titles = [x for x in dict.fromkeys(windows(m[1])) if not limits.closed(x)]
+        if len(titles) > 1:
+            out.append({"key": "", "ask": "Which window should I close?", "options": titles[:5] + ["All of them"],
+                        "use": lambda a: (f"close all {m[1]} windows, one by one" if a == "All of them" else f"close the window \"{a}\"", "")})
+    return out
+
+
+def with_program(task, t, g, answer):
+    """The request once it is clear with what: a cleaner one, or a hint for the AI."""
+    site = answer[:-len(WEB)] if answer.endswith(WEB) else ""
+    if g["generic"] and g["generic"].fullmatch(t):
+        return f"open {SITE.get(site, site) if site else answer}", ""
+    if site:
+        return task, f"Use {SITE.get(site, site)} in the browser for this, that is {g['label']}."
+    return task, f"Use the program {answer} for this, that is {g['label']}."
+
+
+def ask_all(task, menu, picks, ask, windows=None, much=1, log=print):
+    """Asks what has to be asked. ask(Ask) gives the answer or None. Returns (request, hints), or (None, what to say) if the user dropped it."""
+    hints = []
+    for q in find(task, menu, picks, windows, much)[:2]:
+        if not q["ask"]:
+            answer = q["options"][0] if q["options"] else ""
+        else:
+            options = list(q["options"])
+            said = ask(Ask(q["ask"], options + [YOU_PICK]))
+            if said is None:
+                return None, ""
+            t = instant.clean(said)
+            answer = match(said, options) if options else None
+            if not answer and DROP.fullmatch(t):
+                return None, "Okay, never mind."
+            if not answer and (said == YOU_PICK or ANY.fullmatch(t)):
+                if q.get("missing"):
+                    task, hint = q["use"](options[0] if options else "something you pick yourself")
+                    continue
+                answer = options[0]
+            elif not answer and q["key"]:       # another program that is installed, or something the AI has to understand
+                hit = next((n for n, _ in menu if programs.plain(n) == programs.plain(t)), None)
+                if hit:
+                    picks.set(q["key"], hit)
+                    answer = hit
+                else:
+                    hints.append(f"Asked \"{q['ask']}\", the user said: {said[:200]}")
+                    continue
+            elif not answer:
+                answer = said.strip().rstrip(".")
+                if limits.SECRET.search(answer):
+                    return None, "That looks like something secret, so I leave that to you."
+            elif q["key"]:
+                picks.set(q["key"], answer)
+                hints.append("!" + answer)
+            log(f"asked: {q['ask']} -> {answer[:120]}")
+        task, hint = q["use"](answer)
+        if hint:
+            hints.append(hint)
+    return task, hints

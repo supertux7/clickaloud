@@ -159,6 +159,20 @@ def one(t):
     return None
 
 
+def help_text(wake):
+    """What it can do, in a few lines."""
+    return f"""Say "{wake}" and then what you want, or just type it. For example:
+- **Programs and games:** open Minecraft, close Steam, maximize Notepad
+- **Browser:** new tab, close the YouTube tab, search for cat videos, play the second video, scroll to the comments
+- **Files:** open my downloads, make a folder called School, find my resume
+- **Windows:** volume 40, dark mode, take a screenshot, what's my IP address
+- **Longer jobs:** do this quiz, write a poem in Notepad, sort my desktop into folders
+- **Talking:** "let's talk" and I keep listening, "start dictation" and I type what you say
+- **Made a mistake?** undo that, or stop
+
+If something can mean different things, I ask. "remember that..." and "make a shortcut called..." work too."""
+
+
 def typed(text):
     """"type hello there" gives the words as they were said. Not for "type my name" or "type a poem", that is for the AI."""
     r = re.match(r"\W*(?:(?:please|now|then|and|can you|just)\s+)*(?:type|type out)\s*[:,]?\s+(.+)$", text.strip(), re.I | re.S)
