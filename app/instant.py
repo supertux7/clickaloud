@@ -3,6 +3,7 @@ read(text) turns the words into steps, or gives None when it is not completely c
 import re
 
 import limits
+import programs
 
 UNDO = re.compile(r"(?:undo|take back|reverse|revert)(?: (?:that|it|this|the last (?:thing|one|step|action)|what you (?:just )?did))?|(?:take|put) (?:that|it) back|bring (?:that|it) back")
 SITES = {"youtube": "youtube.com", "google": "google.com", "gmail": "mail.google.com", "reddit": "reddit.com", "twitch": "twitch.tv", "netflix": "netflix.com",
@@ -138,6 +139,8 @@ def one(t):
         return "keys", r[1].replace(" arrow", "").replace("space bar", "space").replace("spacebar", "space").replace(" ", "")
     if m(r"(?:take|make|get|grab)(?: me)? a screen ?shot(?: of (?:the|my|this) (?:screen|window))?|screen ?shot"):
         return "screenshot", ""
+    if m(r"(?:close|dismiss|get rid of|exit|skip|x out|hide|clear)(?: out)?(?: of)? (?:the|this|that|these|those) (?:\w+ )?(?:pop ?-?ups?|dialog(?: box)?|message|notification|banner|tour|overlay|cookie (?:banner|notice|message))(?: window)?"):
+        return "popup", ""
     if r := m(r"(?:close|exit|quit|shut)(?: out of| down)? (?:it|this|that|the window|this window|that window|this program|that program|this app|that app)"):
         return "close it", ""
     if r := m(rf"(?:close|exit|quit)(?: out of| down)? {THE}([\w .+#-]{{2,30}}?)(?: (?:window|app|program|application))?"):
@@ -223,7 +226,7 @@ def exact_app(pc, name):
     if not hit and len(want) > 2:               # "vmware" is VMware Workstation Pro, if that is the only one
         more = [x for x in names if re.match(rf"{re.escape(want)}\b", x[0]) and not re.search(r"uninstall|help|readme|website|documentation|manual|updater|private browsing|safe mode", x[0])]
         hit = min(more, key=lambda x: len(x[0])) if len({x[0] for x in more}) == 1 else None
-    return (hit[1], hit[2]) if hit else None
+    return (hit[1], hit[2]) if hit else programs.other(name, pc.menu)
 
 
 def plan(pc, what, value):
@@ -232,11 +235,12 @@ def plan(pc, what, value):
     m = re.fullmatch(rf"(.+?) (?:in|on|with|using) (?:the |my )?(?:microsoft )?({BROWSER})(?: browser)?", name)
     if m:
         name, browser = m[1], m[2]
+    web = re.search(r" (?:website|site|web ?page|homepage)$", name)
     name = re.sub(r"^(?:the |a |my )|(?: (?:website|site|web ?page|app|program|application|game|browser|folder|homepage))+$", "", name).strip()
     if browser:
         if name in ("new tab", "tab", "window", "new window"):
             return None
-    elif app := exact_app(pc, name):
+    elif not web and (app := exact_app(pc, name)):
         if limits.closed(app[0]):
             return None
         return ("app", app, ""), "", app[0]
@@ -341,6 +345,10 @@ def do(hands, pc, what, value, ready):
         else:
             pc.use_front()
         return pc.size(how) if pc.target else None
+    if what == "popup":
+        pc.use_front()
+        out = pc.popup() if pc.target else ""
+        return "it is closed" if out.startswith("pressed \"") else None
     if what == "close it":
         return hands.close_last(pc)
     if what == "close":

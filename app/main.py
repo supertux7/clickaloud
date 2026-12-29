@@ -10,7 +10,7 @@ import learned
 import limits
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0 beta 2"
+VERSION = "1.0.0 beta 3"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "converse": False, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
@@ -120,7 +120,7 @@ def shortcuts():
 
 def is_stop(text):
     w = plain(text)
-    return len(w) <= 4 and bool(set(w) & {"stop", "cancel", "abort"}) and not set(w) & {"don't", "dont", "not"}
+    return len(w) <= 4 and bool(set(w) & {"stop", "cancel", "abort"}) and not set(w) & {"don't", "dont", "not"} or w == ["stopped"]      # "stop" is often heard as that
 
 
 def quick(text):

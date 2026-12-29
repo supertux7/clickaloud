@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 import limits
+import programs
 import winapi as w
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +30,15 @@ VIDEO = re.compile(r"\b\d+ (second|minute|hour)s?\W*$", re.I)      # links to vi
 BROWSERS = {"chrome", "chromium", "brave", "msedge", "firefox", "librewolf", "opera", "vivaldi", "zen", "waterfox"}
 DEAF = ("Chrome_WidgetWin", "MozillaWindowClass", "UnityWndClass", "SDL_app", "GLFW", "UnrealWindow", "ApplicationFrameWindow", "CoreWindow", "SunAwt",
         "LWJGL", "WinUIDesktop", "CabinetWClass", "Qt")       # these ignore clicks that are only sent as a message
+
+
+# What closes a message, the safest first.
+DISMISS = [re.compile(p) for p in (r"(?:close|dismiss|hide)(?: (?:the |this )?(?:pop-?up|dialog|modal|message|banner|window|tour|notification|ad|menu|overlay|tooltip))?|[x\u2715\u00d7\u2716\u2573]",
+                                   r"no,? thanks|not now|(?:maybe |remind me )?later|skip(?: (?:tour|intro|for now|this))?|not interested|continue without .{2,40}",
+                                   r"got it|dismiss all|reject(?: all)?|decline(?: all)?|only necessary|necessary only", r"ok(?:ay)?|done|cancel|no")]
+
+
+FRAME = {"System", "Minimize", "Maximize", "Restore", "Minimise", "Maximise"}
 
 
 class Refused(Exception):
@@ -148,7 +158,8 @@ class PC:
         """Everything in the start menu."""
         try:
             r = self.shell_out("Get-StartApps | ForEach-Object { $_.Name + \"`t\" + $_.AppID }", 40)
-            self.menu = [tuple(x.split("\t", 1)) for x in r.splitlines() if "\t" in x]
+            menu = [tuple(x.split("\t", 1)) for x in r.splitlines() if "\t" in x]
+            self.menu = menu + programs.found(menu, self.cfg["closed_drives"], self.log)      # also games, and what is not in the start menu
             self.menu_at = time.time()
         except Exception as e:
             self.log(f"hands: start menu: {e!r}")
@@ -333,6 +344,8 @@ class PC:
                 lines.append("-- the web page")
             get = e.GetCachedPropertyValue
             role = ROLES.get(kind)
+            if name in FRAME and box[1] < y0 + 40 and box[3] < 60 and win["app"] not in BROWSERS:
+                continue                        # the buttons of the window itself, there are actions for that
             lines_in = bool(get(FOCUSABLE)) and not get(READONLY)
             if kind == DOCUMENT and (not lines_in or win["app"] in BROWSERS and box[3] > hh * 0.5):
                 role = None                     # the web page itself, not a place to type
@@ -710,7 +723,8 @@ class PC:
         self.target = h
         return f"started it, but \"{info['title'][:60]}\" is still open, maybe it asks something"
 
-    def key(self, combo):
+    def key(self, combo, inside=None):
+        """inside: the thing that gets the key, if it does not have the cursor yet."""
         if combo.lower().replace(" ", "") == "alt+f4":
             return self.close()
         size = {"win+up": "maximize", "win+down": "minimize"}.get(combo.lower().replace(" ", ""))
@@ -728,9 +742,45 @@ class PC:
         if 0x5B not in codes:
             self.typing_ok()
         with w.borrow(None if 0x5B in codes else self.target, keep=combo.lower() in ("alt+tab",), stopped=self.stopped):
+            if inside is not None:
+                try:
+                    inside.SetFocus()
+                    time.sleep(0.05)
+                except Exception:
+                    pass
             self.no_password() if len(codes) == 1 and codes[0] >= 0x30 and codes[0] < 0x5B else None
             w.press(combo)
         return "with the keyboard"
+
+    def popup(self):
+        """Closes the small window or message that is in the way. Returns what it did."""
+        scene = self.look(False)
+        if not scene["win"]:
+            raise Refused("choose a window first")
+        x0, y0, ww, hh = w.rect_of(self.target)
+        page = scene["lines"].index("-- the web page") if "-- the web page" in scene["lines"] else -1
+        inside = {int(m[1]) for line in scene["lines"][page + 1:] if (m := re.match(r"\[(\d+)\]", line))}
+        best = []
+        for n, it in self.items.items():
+            name = re.sub(r"\s+", " ", it["name"].lower()).strip(" .!")
+            rank = next((i for i, p in enumerate(DISMISS) if p.fullmatch(name)), None)
+            if rank is None or n not in inside or not it["enabled"] or it["role"] not in ("button", "link", "image", "text", "menu item"):
+                continue
+            if page < 0 and it["box"][1] < y0 + 44 and it["box"][0] > x0 + ww * 0.8 and ww > 700:
+                continue                        # the X of the whole window
+            best.append((rank, n, it["name"]))
+        for _, n, name in sorted(best)[:2]:
+            before, was = self.tiny(), self.target
+            self.click(n)
+            self.settle()
+            if not w.user32.IsWindow(was) or self.differs(before, self.tiny()):
+                return f"pressed \"{name}\""
+        before = self.tiny()
+        self.key("escape")
+        self.settle()
+        if self.differs(before, self.tiny()):
+            return "pressed escape and something changed. Look if it is gone"
+        raise Refused("no button that closes it could be read, and escape did nothing. Look, then click_at exactly on its X or its button")
 
     def volume(self, text):
         """0 to 100, mute or unmute. Exactly, not by pressing keys and hoping."""
@@ -1151,6 +1201,8 @@ class PC:
                 s -= 0.4
             if s > score:
                 best, score = (title, app), s
+        if score < 1:                           # Minecraft is started with its launcher, whichever is there
+            best, score = (hit, 1) if (hit := programs.other(name, self.menu)) else (best, score)
         return best if score >= 0.74 else None
 
     def is_site(self, t):
@@ -1213,13 +1265,22 @@ class PC:
         before = {x["hwnd"] for x in self.windows()}
         front = w.user32.GetForegroundWindow()
         old = w.text_of(front)
-        if kind == "app":
+        game = kind == "app" and what[1].startswith(programs.RUN + "steam:")
+        if kind == "app" and what[1].startswith(programs.RUN):
+            place = what[1][len(programs.RUN):]
+            if place.lower().endswith(".exe"):  # some programs only find their files from their own folder
+                os.startfile(place, cwd=os.path.dirname(place))
+            else:
+                os.startfile(place)
+        elif kind == "app":
             subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + what[1]], creationflags=NO_WINDOW)
         elif kind == "url" and browser:     # the browser that was picked, not the one Windows would take
             subprocess.Popen([browser, what], creationflags=NO_WINDOW)
         else:
             os.startfile(what)
         self.arrive(kind, what, before, front, old)
+        if not self.target and game:
+            return f"{what[0]} is starting. A game takes a while until its window shows up, that is normal"
         if not self.target:
             return "started it, but no window showed up yet"
         if kind == "url":                       # until the page has a name, like "YouTube - Chromium" instead of "Chromium"
@@ -1247,16 +1308,21 @@ class PC:
 
     def arrive(self, kind, what, before, front, old):
         """Waits for the window of something that was just started and works in there from now on."""
+        # A folder window is not the program, so that never counts as opened.
+        folder = kind == "app" and not re.search(r"explorer|this pc|control panel|recycle", what[0], re.I)
+
+        def wrong(h):
+            return folder and w.class_of(h) == "CabinetWClass"
         # A link often opens in a browser that is there already, maybe without any visible change.
         end = time.time() + (3 if kind == "url" else 12)
         while time.time() < end and not self.stopped():
             time.sleep(0.15)
-            new = next((x for x in self.windows() if x["hwnd"] not in before), None)
+            new = next((x for x in self.windows() if x["hwnd"] not in before and not wrong(x["hwnd"])), None)
             now = w.user32.GetForegroundWindow()
             if new:
                 self.target = new["hwnd"]
                 break
-            if now and w.pid_of(now) != os.getpid() and (now != front or w.text_of(now) != old) and w.text_of(now) and w.class_of(now) not in (
+            if now and w.pid_of(now) != os.getpid() and (now != front or w.text_of(now) != old) and w.text_of(now) and not wrong(now) and w.class_of(now) not in (
                     "Shell_TrayWnd", "Progman", "WorkerW", "ForegroundStaging", "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow"):
                 self.target = now                # an open browser or program came to the front
                 break
@@ -1276,7 +1342,8 @@ class PC:
         self.cursor.click()
 
         hosts = ("startmenuexperiencehost", "searchhost", "searchapp", "searchui", "shellexperiencehost")
-        usual = ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "CabinetWClass", "Button", "tooltips_class32", "TaskListThumbnailWnd")
+        usual = ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "CabinetWClass", "Button", "tooltips_class32", "TaskListThumbnailWnd",
+                 "Desktop User Picture")        # the picture on top of a classic start menu is a window of its own, a click on it opens a folder
 
         def menu():
             """The open start menu: the one of Windows, or a classic one like StartAllBack, which belongs to the Explorer."""
@@ -1432,12 +1499,17 @@ class PC:
         if not words:
             raise Refused("find needs a name")
         home, end, hits, d = Path.home(), time.time() + 6, [], self.cfg["closed_drives"]
+        name = re.sub(r"\.exe$", "", text.strip().strip("\"'*"), flags=re.I)
+        app = self.find_app(name) or self.find_app(programs.spaced(name))
+        app = f"{app[0]} is installed as a program, start it with: open {app[0]}\n" if app and not limits.closed(app[0]) else ""
         skip = {"appdata", "node_modules", ".git", "__pycache__", "$recycle.bin", "windows", ".venv", "venv", "site-packages", "library"}
         spots = [home / "Desktop", home / "Documents", home / "Downloads", home / "Pictures", home / "Videos", home / "Music", home]
         seen = set()
         for spot in spots:
             for folder, dirs, files in os.walk(spot):
-                if folder in seen or time.time() > end or self.stopped():
+                if time.time() > end or self.stopped():
+                    break
+                if folder in seen:
                     dirs[:] = []
                     continue
                 seen.add(folder)
@@ -1451,7 +1523,7 @@ class PC:
                         except OSError:
                             pass
         hits.sort(reverse=True)
-        return "\n".join(p for *_, p in dict.fromkeys(hits[:15])) or "nothing found"
+        return app + "\n".join(p for *_, p in dict.fromkeys(hits[:15])) or "nothing found"
 
     def shell_out(self, cmd, seconds=60):
         script = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + cmd

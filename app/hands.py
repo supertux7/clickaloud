@@ -7,7 +7,7 @@ import limits
 from talk import Talk, grammar, parse
 
 ACTS = {"open": "t", "start_menu": "t", "search": "t", "click": "n", "double_click": "n", "right_click": "n", "click_at": "t", "type": "nt", "type_enter": "nt", "key": "t",
-        "scroll_down": "n?", "scroll_up": "n?", "scroll_to": "t", "tab": "t", "close_tab": "t?", "video": "t", "window": "w", "close": "w?", "maximize": "w?", "minimize": "w?",
+        "scroll_down": "n?", "scroll_up": "n?", "scroll_to": "t", "tab": "t", "close_tab": "t?", "video": "t", "window": "w", "close": "w?", "maximize": "w?", "minimize": "w?", "popup": "",
         "screen": "s", "look": "", "screenshot": "", "find": "t", "delete": "t", "run": "t", "terminal": "t", "volume": "t", "web": "t", "wait": "d?", "ask": "t", "done": "t"}
 CHECK = {"type": "object", "additionalProperties": False, "required": ["missing", "finished"],
          "properties": {"missing": {"type": "string"}, "finished": {"type": "boolean"}}}
@@ -20,7 +20,7 @@ Each line is done the moment you finish writing it:
 open Downloads
 
 Actions:
-open X: a program, website, folder, file or settings page, like open Spotify, open youtube.com, open C:\\Users, open ms-settings:display. It waits until it is loaded.
+open X: a program, game, website, folder, file or settings page, like open Spotify, open youtube.com, open C:\\Users, open ms-settings:display. It waits until it is loaded.
 start_menu X: open X with the start menu, only if the user wants to see that
 search X: search the web
 click N, double_click N, right_click N: the thing with that number
@@ -36,6 +36,7 @@ video X: X is play, pause, mute, unmute, skip, next, full screen, or 1, 2, 3 for
 window N: work in another open window, N is the number after w
 close N: close window N, or close alone for the window you work in. Close only what the user named, one by one. Never end programs
 with Stop-Process unless they hang or the user says so, because unsaved work is lost.
+popup: close the message, tour or small window that is in the way. Always try this first for that.
 maximize N, minimize N: a window, or alone for the one you work in
 screen N: look at a whole screen, 1 is the main screen
 look: get a picture of the window, when the text is not enough
@@ -77,6 +78,9 @@ Rules:
 - Never say something is done if it did not happen. Before you say you can not do it, try at least two other ways. Never invent facts.
 - Never make up a web address. Open a site only if you know its address for sure, else use search. A part of a program, like a tab in
   Steam, is inside that program, not a website.
+- Games: open NAME starts an installed game at once, also one from Steam. Do not look for it in the Steam window. If it is not found, it is not on Steam, so try
+  find NAME, then its own launcher. A game has no numbers, so use look and click_at there, and look after every click.
+- If scrolling three times did not show it, it is not there. Use a search box, scroll_to or another way.
 - Use the first or second one of something only if you can really see which one that is.
 - Never type passwords, codes or card numbers. Ask the user to do that part.
 - The user is asked automatically before anything is sent, bought, installed, deleted or changed by a command. Do not ask for that yourself.
@@ -87,11 +91,12 @@ WEB = "web X: do a whole job on websites, X says what. Always use this for thing
 ABOUT = re.compile(r"\b(bookmarks?|icons?|video|play|see|look(ing)?|showing|picture|image|photo|colou?r|this|here)\b", re.I)      # worth a picture right away
 QUIET = {"ctrl+a", "ctrl+c", "ctrl+s", "ctrl+x", "ctrl+insert", "home", "end", "ctrl+home", "ctrl+end", "tab"}      # often change nothing you can see
 SIMPLE = {"delete", "terminal", "open", "close", "start_menu", "search", "click", "double_click", "key", "type", "type_enter", "window", "scroll_down", "scroll_up", "screenshot",
-          "volume", "wait", "tab", "close_tab", "video", "scroll_to", "maximize", "minimize", "run"}
+          "volume", "wait", "tab", "close_tab", "video", "scroll_to", "maximize", "minimize", "run", "popup"}
 PAUSE = re.compile(r"\b(wait|seconds?|minutes?|pause for|timer|in a (bit|moment)|until)\b", re.I)       # the user wants a pause. Else nobody waits, it only costs time
 SCREEN = re.compile(r"\b(screens?|monitors?|desktop)\b", re.I)
 ONCE = {"open", "start_menu", "terminal", "run", "find", "search", "volume", "screenshot", "web", "video", "tab"}        # once is enough, if it worked
 AGAIN = re.compile(r"\b(two|three|four|five|six|seven|eight|nine|ten|\d+|twice|times|again|every|each|both|another|more|keep|repeat|until)\b", re.I)
+LONG = re.compile(r"\b(scroll\w*|read|quiz|test|exam|homework|forms?|survey|summar\w*|all|every|everything|whole|list|count|how many|until|end|bottom)\b", re.I)      # scrolling a lot is fine
 BROWSER = r"librewolf|firefox|chromium|chrome|vivaldi|waterfox|brave|edge|opera|zen"
 IN_TASK = re.compile(rf"\b(librewolf|firefox|chromium|chrome|vivaldi|waterfox)\b|\b(?:in|with|on|using|use)\s+(?:the\s+)?(?:microsoft\s+)?({BROWSER})\b|"
                      rf"\b({BROWSER})\s+browser\b", re.I)
@@ -466,6 +471,7 @@ class Hands:
         self.rejected = self.bad = 0
         self.no_use, self.fresh_page = None, False      # what did nothing, and whether a page was just opened
         self.last_press = self.last_key = None
+        self.spots, self.rolls, self.typed = [], 0, None        # where it clicked on the picture, how often it scrolled, and the box it typed into last
         self.shell = "powershell"               # which kind of terminal the user wants
         if not self.half:
             pc.undos = []
@@ -646,6 +652,12 @@ class Hands:
         what = self.last_what = self.describe(a)
         # The same thing again and again gets nowhere, so after a few times it is taken away.
         self.tries[what] += 1
+        again = self.same_again(do, a, what)
+        if again:
+            self.smooth, self.want_picture = False, True
+            self.refused += 1
+            self.note(f"REFUSED {what[:160]}: {again}")
+            return False
         if self.useless[what] >= 2 or self.tries[what] > (10 if not n or what.startswith("click button") else 4):
             if n:
                 self.banned.add(n)
@@ -677,6 +689,10 @@ class Hands:
                     self.note("nobody filled it in. Stop with done and tell the user to do that part")
             return False
         nothing = result.startswith("nothing")
+        if do == "click_at" and self.spots:
+            self.spots[-1][3] = nothing
+        elif not nothing and do not in ("look", "screen", "wait", "ask", "find", "run", "volume", "screenshot"):
+            self.spots = []                     # it looks different now, so the same place can mean something else
         self.note(f"{what[:160]}{': ' + result if result else ''}{'. ' + self.other_way(do) if nothing and not do.startswith('scroll') else ''}")
         if do in ("click", "key", "double_click", "click_at", "video"):
             app = win.get("app", "")
@@ -694,11 +710,30 @@ class Hands:
             self.last_what = ""                 # already counted
         return go_on and self.smooth
 
+    def same_again(self, do, a, what):
+        """'' or why this gets nowhere: the same place on the picture again, or scrolling on and on."""
+        if do in ("scroll_down", "scroll_up"):
+            self.rolls += 1
+            if self.rolls > 5 and not LONG.search(self.job_text):
+                return "you scrolled 5 times and it is not there. Use a search box, scroll_to with its name, open it directly, or tell the user it is not there"
+        elif do not in ("look", "wait"):
+            self.rolls = 0
+        if do != "click_at" or not (m := re.match(r"\D*(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)", a["text"])):
+            return ""
+        x, y, here = float(m[1]), float(m[2]), self.pc.target
+        near = [s for s in self.spots if s[0] == here and abs(s[1] - x) <= 25 and abs(s[2] - y) <= 25]
+        if not AGAIN.search(self.job_text) and (len(near) >= 3 or any(s[3] for s in near)):
+            return "you already clicked there and it did not help. Look closely at the picture and pick a clearly different place, or use popup, a key like escape or enter, or another way"
+        self.spots.append([here, x, y, False])
+        return ""
+
     @staticmethod
     def other_way(do):
         """Concrete things to try instead, so it does not get stuck."""
         if do in ("click", "double_click", "right_click", "video"):
             return "Other ways: click_at on the picture, a shortcut with key, or another button that does the same"
+        if do == "popup":
+            return "Other ways: look, then click_at exactly on its X or on its button"
         if do == "click_at":
             return "Other ways: the thing with its number, scroll_to its name, or a shortcut with key"
         if do in ("open", "start_menu"):
@@ -738,6 +773,9 @@ class Hands:
             if n:
                 pc.window(n)
             return True, pc.size(do)
+        if do == "popup":
+            out = pc.popup()
+            return out.startswith("pressed \""), out
         if do == "tab":
             return True, pc.go_tab(text)
         if do == "close_tab":
@@ -848,10 +886,14 @@ class Hands:
             return True, pc.scroll(-1 if do == "scroll_down" else 1, n)
         if do == "key":
             focus = next((i for i in pc.items.values() if i["role"] in ("text box", "document") and i["el"] and self.focused(i)), None)
+            box = None
+            if text.lower().strip() in ("enter", "return") and self.typed and self.typed[0] == pc.target and time.time() - self.typed[2] < 60 and not (focus and focus is not self.typed[1]):
+                focus = self.typed[1]           # Enter belongs to the box that was just filled in
+                box = focus["el"]
             if not self.allowed(limits.question("key", focus, win, text)):
                 return False, "the user said no. Do not try this again another way"
             before = pc.tiny()
-            how = pc.key(text)
+            how = pc.key(text, box) if box is not None else pc.key(text)
             pc.settle()
             if how.startswith(("closed", "started it")) or text.lower().replace(" ", "") in QUIET:
                 return True, how
@@ -869,6 +911,7 @@ class Hands:
                 text = text.strip().strip("\"")
             old = win.get("title", "")
             how = pc.type(n, text, do == "type_enter")
+            self.typed = (pc.target, it, time.time()) if do == "type" else None
             if do == "type_enter":
                 pc.page_opens(old) if bar else pc.settle(0.1)
             return True, how
@@ -885,8 +928,10 @@ class Hands:
             q = limits.question(do, it, win) if do != "right_click" else ""
         if not self.allowed(q):
             return False, "the user said no. Do not try this again another way"
-        before, picture = {x["hwnd"] for x in pc.windows()}, pc.tiny()
+        before, picture, moves = {x["hwnd"] for x in pc.windows()}, pc.tiny(), False
         if do == "click_at":
+            time.sleep(0.12)
+            moves = pc.differs(picture, pc.tiny())      # a game or video always changes, so that says nothing about the click
             how = pc.click_at(x, y, button, count)
         else:
             # The quiet way did nothing last time, so this button needs the real mouse. Remembered for next time.
@@ -915,6 +960,9 @@ class Hands:
                 self.last_press = (app, it["name"], {i["name"] for i in pc.items.values()})
         if new:
             return False, f"a window opened: \"{new['title']}\""
+        if moves:
+            self.want_picture = True
+            return False, "clicked. This window moves by itself, so look at the picture if it worked"
         return changed or do == "click", "" if changed else "nothing on the screen changed"
 
     def right_window(self, n, pc):

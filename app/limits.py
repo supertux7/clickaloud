@@ -95,17 +95,26 @@ SAFE = {"select-object", "select", "where-object", "where", "?", "sort-object", 
         "systeminfo", "tasklist", "ver", "ping", "gci", "dir", "ls", "gc", "cat", "type", "gi", "gp", "gps", "ps", "gsv", "pwd", "get-startapps", "resolve-dnsname",
         "if", "else", "gcim", "gwmi", "nvidia-smi", "tracert", "nslookup", "netstat", "getmac"}
 READS = {"get-content", "gc", "cat", "type", "select-string", "sls"}
+LISTS = {"get-childitem", "gci", "dir", "ls"}
+# places every PC has. Other variables could hold a key.
+PLACES = re.compile(r"\$\{?env:(?:userprofile|localappdata|appdata|programfiles(?:\(x86\))?|programdata|public|temp|tmp|windir|systemroot|systemdrive|homepath|homedrive|username|computername)\}?(?![\w(])", re.I)
+SEEK = re.compile(r"\b(search|find|filter|look ?up|address|url|go to)\b", re.I)
 MATH = re.compile(r"\[(?:math|datetime|timespan)\]::\w+|\[(?:int|int64|long|double|string|datetime|version|pscustomobject|ordered)\]", re.I)
 
 
 def harmless(cmd):
     """True only for commands that clearly just look. Everything else needs a yes first."""
-    s = MATH.sub(" $m ", cmd)
+    s = MATH.sub(" $m ", PLACES.sub("PLACE", cmd))
     bare = re.sub(r"'[^']*'|\"[^\"$`]*\"", " $q ", s)
     if re.search(r"[>`&]|::|\[[a-z]|\$\(|\.\s*[a-z_]\w*\s*\(|\benv:|<#|#>|--%", bare, re.I) or '"' in bare or "'" in bare:
         return False
-    if re.search(r"(^|\s)-(recurse|outfile|filepath|force|asjob|computername|cimsession|wait|tail)\b", bare, re.I):
+    if re.search(r"(^|\s)-(outfile|filepath|asjob|computername|cimsession|wait|tail)\b", bare, re.I):
         return False
+    if re.search(r"(^|\s)-(recurse|r|force|depth)\b", bare, re.I):      # listing the names in a folder and what is below is fine, reading all of that is not
+        firsts = [x.split()[0].lower() for x in re.split(r"[|;{}()\n]", bare) if x.split()]
+        if firsts[0] not in LISTS or any(x in READS for x in firsts) or any(re.search(r"-(recurse|r|force|depth)\b", x, re.I) and x.split()[0].lower() not in LISTS
+                                                                            for x in re.split(r"[|;{}()\n]", bare) if x.split()):
+            return False
     for first in re.findall(r"(?:=|\bin\b)\s*([a-z][\w\-.]*)", bare, re.I):      # $x = command, foreach ($x in command)
         if first.lower() not in SAFE and not re.fullmatch(r"get-[a-z0-9]+", first, re.I):
             return False
@@ -147,6 +156,8 @@ def question(action, el, win, text=""):
             return f"Should I press \"{label}\" in {where[:60]}?"
         return ""
     if action in ("type_enter", "key"):
+        if SEEK.search(name) and role != "document" and (action == "type_enter" or text.lower().strip() in ("enter", "return")):
+            return ""                           # a search is not a message
         key = text.lower().replace(" ", "").replace("del", "delete").replace("deleteete", "delete") if action == "key" else "enter"
         if key in ALONE:
             return f"Should I press {key} in {where[:60]}?"
