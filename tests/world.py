@@ -35,7 +35,7 @@ def press(c):
         CLOSED.append(b.tabs.pop(b.at));b.at=max(0,b.at-1)
         if not b.tabs:Z.remove(b)
     if c=='ctrl+shift+t' and b.tabs:b.tabs.append(CLOSED.pop());b.at=len(b.tabs)-1
-w.press=press
+w.press=press;w.browser_path=lambda n:n+'.exe'
 def move_to(h,n,o):
     x=W(h);x.r=(n['left']+50,50)+x.r[2:]
 w.move_to=move_to
@@ -56,7 +56,7 @@ class C:
 MENU=[('Minecraft','mc'),('Prism Launcher','p'),('CurseForge','c'),('Discord','d'),('Steam','s'),('LibreWolf','lw'),('Notepad','n'),('Task Manager','tm')]
 SITES={'youtube.com':'YouTube','github.com':'GitHub','hacker':'Hacker News'}
 class PC(P.PC):
-    def start(s):s.menu,s.menu_at=MENU,1e12;s.uia=s.shell=None
+    def start(s):s.menu,s.menu_at=MENU,1e12;s.uia=s.shell=None;s.message_click=lambda *a:False
     def report(s):return 'ok'
     def list_apps(s):pass
     def folders(s):return {}
@@ -72,10 +72,17 @@ class PC(P.PC):
     def use(s,it,how):return None
     def real_click(s,x,y,b='left',c=1):
         z=W(s.target)
-        if z and z.tabs and y<z.r[1]+30:z.at=int((x-z.r[0])//100)
+        if z and z.tabs and y<z.r[1]+30:
+            i=int((x-z.r[0])//100)
+            if b=='middle' or (x-z.r[0])%100>=80:       # closes that tab
+                CLOSED.append(z.tabs.pop(i));z.at=max(0,min(z.at-(i<z.at),len(z.tabs)-1))
+                if not z.tabs:Z.remove(z)
+            else:z.at=i
     def read(s,h,win):
         x=W(h);s.items={i+1:dict(name=t,role='tab',box=(x.r[0]+i*100,x.r[1],100,30),el=None,can={},readonly=False,id='',enabled=True,secret=False,value='',lines=False) for i,t in enumerate(x.tabs or ['OK']+['b']*9)}
-        return [f'[{i}] tab "{q["name"]}"' for i,q in s.items.items()],[],False
+        for i,t in enumerate(x.tabs or []):     # every tab has its X, like in Firefox
+            s.items[50+i]=dict(s.items[i+1],name='Close tab',role='button',box=(x.r[0]+i*100+80,x.r[1],16,16),can=dict(press=True),el=None)
+        return [f'[{i}] {q["role"]} "{q["name"]}"' for i,q in s.items.items()],[],False
     def open(s,plan,inside=None):
         kind,what,_=plan
         if inside and kind=='url':front(inside)

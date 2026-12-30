@@ -7,6 +7,7 @@ from urllib.parse import quote_plus
 import cv2
 import numpy as np
 
+import closing
 import limits
 import programs
 import screens
@@ -44,6 +45,14 @@ FRAME = {"System", "Minimize", "Maximize", "Restore", "Minimise", "Maximise"}
 
 class Refused(Exception):
     """Not allowed or not possible. The text is for the AI."""
+
+
+class Several(Refused):
+    """More than one thing has that name."""
+
+    def __init__(self, names):
+        super().__init__("there are several: " + ", ".join(f"\"{x[:50]}\"" for x in names[:6]))
+        self.names = list(dict.fromkeys(names))
 
 
 def tidy(s, most=90):
@@ -986,10 +995,12 @@ class PC:
     @staticmethod
     def meant(name, tabs):
         """The tabs that the user means with this name."""
-        want = [x for x in re.findall(r"[a-z0-9]+", name.lower()) if x not in ("the", "my", "tab", "page", "website", "site", "one", "with", "called", "com", "www", "net", "org")]
+        want = [x for x in re.findall(r"[a-z0-9]+", name.lower()) if x not in ("the", "my", "tab", "page", "website", "site", "one", "with", "called", "com", "www", "net", "org") and x not in BROWSERS]
         if not want:
             return []
         joined = "".join(want)
+        if re.fullmatch(r"(?:blank|empty|new|unused)", " ".join(want)):       # "the blank tab"
+            return [t for t in tabs if closing.BLANK.match(t[2].strip())]
         out = [t for t in tabs if joined in re.sub(r"[^a-z0-9]", "", t[2].lower()) or all(re.search(rf"\b{re.escape(x)}", t[2].lower()) for x in want)]
         if not out and len(joined) > 4:         # the ears may have spelled it a bit differently
             def near(t):
@@ -1044,8 +1055,26 @@ class PC:
         w.front(self.target)
         return f"now in the tab \"{tab[2][:60]}\""
 
-    def close_tab(self, name="", every=False):
-        """Closes the tab in front, or the ones with this name, without leaving the page that is open."""
+    def close_tab(self, name="", every=False, exactly=""):
+        """Closes the tab in front, or the one with this name, without leaving the page that is open. exactly: its whole name, the user picked it."""
+        if exactly:
+            tab = None
+            for h in [self.target] + [x["hwnd"] for x in self.windows() if x["app"] in BROWSERS and not x["closed"]]:
+                self.target = h
+                tab = next((x for x in self.tabs() if x[2] == exactly), None) if h else None
+                if tab:
+                    break
+            if not tab:
+                raise Refused(f"the tab \"{exactly[:50]}\" is gone")
+            if tab[4]:
+                return self.close_tab()
+            many = len(self.tabs())
+            self.press_tab(tab, "middle")
+            time.sleep(0.35)
+            if len(self.tabs()) >= many:
+                raise Refused("the tab is still there")
+            self.can_undo("the tab is back", lambda h=self.target: self.shortcut_in(h, "ctrl+shift+t"))
+            return f"closed the tab \"{exactly[:60]}\""
         if not name:
             if not self.in_browser():
                 self.use_front(BROWSERS)
@@ -1063,6 +1092,12 @@ class PC:
             self.can_undo("the tab is back", lambda: self.shortcut_in(h, "ctrl+shift+t"))
             return f"closed the tab \"{tidy(title, 60)}\""
         gone = []
+        if not every:                           # two different tabs with that name: the user has to say which
+            here = self.target
+            found = self.with_tab(name)
+            if len({x[2] for x in found}) > 1:
+                self.target = here
+                raise Several([x[2] for x in found])
         for _ in range(20 if every else 1):
             try:
                 found = self.with_tab(name)

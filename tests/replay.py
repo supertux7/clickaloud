@@ -42,4 +42,25 @@ r=say('remember my music is on the desktop');ok('remember',a.learned.told()!=[],
 r=say('make a note that i like dark mode',ai=['# x\nremember The user likes dark mode\ndone Okay.'],) if 0 else r
 # single simple things need no check
 r=say('please get me the hacker site',ai=['# x\nopen hacker.com\ndone It is open.']);ok('simple: no check',not CHECKS and len(PROMPTS)<=1,(len(CHECKS),r))
+# ---- closing: never more than was asked for, whatever the AI tries ----
+def tabs():return [t for x in Z for t in (x.tabs or [])]
+FOUR=['AI - Claude','YouTube',LIVE,'GitHub']
+def fresh(*t):
+    Z.clear();Win('Steam','steam',1);Win('','librewolf',0,list(t));a.hands.touched=[];a.hands.pc.shut=[]
+fresh(*FOUR,'New Tab');r=say('close the blank tab');ok('blank tab: only that one',tabs()==FOUR and not PROMPTS,(r,tabs(),LOG))
+fresh(*FOUR);r=say('close the blank tab','None of them');ok('no blank tab: asks and closes nothing',tabs()==FOUR and r[0][0]=='question' and not PROMPTS,(r,tabs()))
+fresh(*FOUR);r=say('close the blank tab','GitHub');ok('no blank tab: closes the picked one',tabs()==FOUR[:3],(r,tabs()))
+fresh(*FOUR);r=say('close the banana tab','None of them');ok('unknown tab',tabs()==FOUR,(r,tabs()))
+fresh('YouTube','cats - YouTube','GitHub');r=say('close the youtube tab','cats - YouTube');ok('two youtube tabs: asks',tabs()==['YouTube','GitHub'],(r,tabs()))
+mad=['# close the blank tab\nclick 50\nclick 51\nclick 52','# x\nkey ctrl+w\nkey ctrl+w','# x\nclose_tab\nclose_tab','# x\nclose_tab GitHub\nclose_tab YouTube','# x\nkey ctrl+shift+w','# x\nclose 2','# x\nkey alt+f4','# x\nclose','# x\ndone Closed.']
+for t,left in (('could you get the blank tab there out of my way and close that blank tab',4),('please have a look at my tabs',4),('tidy the browser a bit',4),('hm, close the github tab for me if you can find it there',3)):
+    fresh(*FOUR);r=say(t,ai=mad*2);ok(f'an AI gone mad with {t[:34]!r}: {len(tabs())} tabs left',len(tabs())>=left and len(Z)==2,(r,tabs(),state(),LOG[-12:]))
+fresh(*FOUR,'New Tab');r=say('would you please close that one blank tab over there',ai=mad*2);ok('mad AI, one blank tab',sorted(tabs()) in (sorted(FOUR),sorted(FOUR+['New Tab'])),(r,tabs()))
+fresh(*FOUR);r=say('close all tabs but keep github',ai=['# x\nclose_tab AI - Claude\nclose_tab Boneworks','# x\nclose_tab GitHub','# x\ndone Closed.']);ok('all but one',"GitHub" in tabs(),(r,tabs(),LOG))
+fresh(*FOUR);r=say('open a new tab in librewolf');ok('new tab at once',KEYS==['ctrl+t'] and not PROMPTS,(r,KEYS))
+fresh(*FOUR);r=say('close youtube','YouTube');ok('close youtube is a tab',LIVE in tabs() and 'YouTube' not in tabs(),(r,tabs()))
+fresh(*FOUR);r=say('close spotify','None of them');ok('close something that is not open',tabs()==FOUR and len(Z)==2 and not PROMPTS,(r,tabs()))
+fresh(*FOUR);r=say('close the tab');ok('close the tab: one',len(tabs())==3,(r,tabs()))
+fresh(*FOUR);r=say('close 2 tabs please',ai=['# x\nclose_tab AI - Claude\nclose_tab GitHub\nclose_tab YouTube','# x\nclose_tab Boneworks','# x\ndone Closed two.']);ok('two are two',len(tabs())==2,(r,tabs()))
+fresh(*FOUR);r=say('open github and look something up there',ai=['# x\nopen hacker.com','# x\nclose_tab Hacker\nclose_tab GitHub','# x\ndone Done.']);ok('its own tab may go, others not',tabs()==FOUR,(r,tabs(),LOG))
 print('BAD',bad);import os;os._exit(0)

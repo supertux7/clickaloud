@@ -1,6 +1,7 @@
 """Doing tasks on the PC: look at a window, do a few small actions, look again. Remembers what worked."""
 import collections, json, queue, re, threading, time, traceback
 
+import closing
 import instant
 import knows
 import learned
@@ -22,6 +23,7 @@ How it looks now:
 {now}
 Write each thing the user asked for as one part, at most 6. proof is what you see above that shows it, or what is missing. ok is true only if that proves it.
 Be strict about the goal: the start page of a site is not the video, song or page they wanted. A search is not the thing itself. A window that opened with another name is the wrong one.
+If something was closed, deleted or changed that the user did not ask for, that is a part with ok false.
 How it was done does not matter, only the result. Complaints and explanations in the task are not parts. Answer only with JSON."""
 RULES = """You control a Windows PC for its user. You get the window as text, sometimes with a picture. Red numbers on the picture match
 the [numbers] in the text. After your actions you get only what changed.
@@ -43,7 +45,7 @@ key X: press keys in the window, like key ctrl+t, key enter, key alt+left, key p
 scroll_down, scroll_up: the window, or a part of it with a number behind
 scroll_to X: scroll until the words X show up, like scroll_to Comments. Much faster than scrolling step by step.
 tab X: switch to the open browser tab whose name has X, like tab youtube
-close_tab X: close that tab. close_tab alone closes the one in front.
+close_tab X: close the one tab with that name. close_tab alone closes the one in front.
 video X: X is play, pause, mute, unmute, skip, next, live, full screen, or 1, 2, 3 for the first, second, third video on the page
 window N: work in another open window, N is the number after w
 close N: close window N, or close alone for the window you work in. Close only what the user named, one by one. Never end programs
@@ -97,6 +99,7 @@ Rules:
   window N. To put one somewhere else use move. Never use keys, clicks or commands to move windows.
 - To open a website in a certain browser window, first window N, then open.
 - "It" and "that" mean what you worked with last, unless the user names something else. "It" can also be the video they are watching: "unmute it" is video unmute.
+- Close only the one thing they named. Never press Close tab buttons, use close_tab with its name. If it is not there, close nothing and say so.
 - If they say you did something wrong, first put that right, then do what they wanted.
 - What was closed lately can be opened again with its address, that is listed. Do not search for it.
 - Games: open NAME starts an installed game at once, also one from Steam. Do not look for it in the Steam window. If it is not found, it is not on Steam, so try
@@ -353,6 +356,39 @@ class Hands:
         """Something was opened, so "it" means that now."""
         self.touch(pc)
 
+    def pick(self, question, options):
+        """Lets the user pick one. None if he wants none of them."""
+        options = [x.replace("|", "/")[:80] for x in dict.fromkeys(options)][:7]
+        said = self.wait_for("ask", " | ".join([question] + options + ["None of them"]), 150)
+        return said if said in options else None
+
+    def may_close(self, title, app="", h=None, tab=False):
+        """Before anything gets closed by the AI: did the user ask for that, for this one, and for so many? Raises if not."""
+        task = self.job_text
+        if tab and title in self.my_tabs or not tab and h in self.my_windows:
+            return                              # it opened that itself during this task
+        if not closing.ASKED.search(task) or not closing.part(task):
+            raise ValueError(f"the user did not ask to close anything, so \"{title[:50]}\" stays open")
+        if self.closings >= closing.most(task):
+            raise ValueError(f"you already closed {self.closings}, that is as many as the user asked for. Do not close anything else. Write done")
+        if not closing.is_meant(task, title, app):
+            raise ValueError(f"\"{title[:50]}\" is not what the user wants closed. Find the right one, or say with done that it is not open")
+        if not closing.words(task) and closing.most(task) == 1 and h not in self.may_mean:      # "close it": only what that can mean
+            raise ValueError(f"it is not clear that the user means \"{title[:50]}\". Ask him")
+        self.closings += 1
+
+    def close_front_tab(self, pc):
+        """The tab in front, if that is really the one."""
+        x = pc.info(pc.target)
+        title = re.sub(r"\s[-\u2014]\s[^-\u2014]*$", "", x["title"])
+        self.may_close(title, "", pc.target, tab=True)
+        return pc.close_tab()
+
+    def close_this_window(self, pc, h):
+        x = pc.info(h)
+        self.may_close(x["title"], x["app"], h)
+        return pc.close_window(h)
+
     def touch(self, pc):
         """After every task: what it worked with is what "it" means from now on."""
         try:
@@ -567,6 +603,8 @@ class Hands:
         self.rejected = self.bad = 0
         self.no_use, self.fresh_page = None, False      # what did nothing, and whether a page was just opened
         self.last_press = self.last_key = None
+        self.may_mean = set()
+        self.closings, self.my_tabs, self.my_windows = 0, set(), set()      # how much it closed, and what it opened itself in this task
         self.where_done, self.chosen = {}, None     # in which window it did what, and the window it chose itself
         self.spots, self.rolls, self.typed = [], 0, None        # where it clicked on the picture, how often it scrolled, and the box it typed into last
         self.plans, self.no_file = 0, 0         # how often it said what it wants to do instead of doing it, and that a download is there when it is not
@@ -596,7 +634,9 @@ class Hands:
         self.want_picture = bool(ABOUT.search(task) or SCREEN.search(task))
         if not FRESH.search(task) and not SCREEN.search(task):      # most likely it is about a window that is open
             named = pc.use_front(knows.BROWSER if knows.IN_BROWSER.search(task) else (), task)
-        x = self.subject(pc) if IT.search(task) and not named else None
+        x = self.subject(pc)
+        self.may_mean = {q for q in (pc.target, x and x["hwnd"], next((q["hwnd"] for q in pc.windows()), None)) if q}
+        x = x if IT.search(task) and not named else None
         if x:                                   # "move it": what it worked with last, not what happens to be in front
             pc.target = x["hwnd"]
         self.facts, self.stale, self.moving, self.true_already, self.recent = [], 0, False, [], collections.deque(maxlen=9)
@@ -917,7 +957,11 @@ class Hands:
         text = text[1:-1].strip() if len(text) > 2 and text[0] == text[-1] == '"' and '"' not in text[1:-1] and do not in ("type", "type_enter", "run", "terminal") else text
         if do == "close":
             self.right_window(n, pc)
-            return True, pc.close(n)
+            order = getattr(pc, "order", [])
+            h = (order[n - 1] if n <= len(order) else None) if n else pc.target
+            if not h:
+                return True, pc.close(n)        # says what is wrong
+            return True, self.close_this_window(pc, h)
         if do in ("maximize", "minimize"):
             if n:
                 pc.window(n)
@@ -948,6 +992,12 @@ class Hands:
         if do == "tab":
             return True, pc.go_tab(text)
         if do == "close_tab":
+            if not text:
+                return True, self.close_front_tab(pc)
+            found = pc.with_tab(text)
+            if len({x[2] for x in found}) > 1:
+                raise ValueError("there are several with that name: " + ", ".join(f"\"{x[2][:50]}\"" for x in found[:5]) + ". Use more of the name")
+            self.may_close(found[0][2], "", pc.target, tab=True)
             return True, pc.close_tab(text)
         if do == "video":
             return True, pc.video(text)
@@ -1047,8 +1097,11 @@ class Hands:
             if not self.allowed(plan[2]):
                 return False, "the user said no. Do not try this again another way"
             self.fresh_page = plan[0] == "url"
+            here = {x["hwnd"] for x in pc.windows()}
             out = pc.open(plan, self.chosen) if self.chosen and self.chosen == pc.target and plan[0] == "url" else pc.open(plan)
             self.opened(plan, pc)
+            if pc.target:
+                self.my_tabs.add(re.sub(r"\s[-\u2014]\s[^-\u2014]*$", "", pc.info(pc.target)["title"])) if plan[0] == "url" else self.my_windows.add(pc.target) if out.startswith("opened") and pc.target not in here else None
             return True, out
         if do == "start_menu":
             return True, pc.start_menu(text)
@@ -1070,6 +1123,13 @@ class Hands:
                 box = focus["el"]
             if not self.allowed(limits.question("key", focus, win, text)):
                 return False, "the user said no. Do not try this again another way"
+            combo = text.lower().replace(" ", "").replace("control", "ctrl")
+            if combo in ("ctrl+w", "ctrl+f4") and pc.in_browser():
+                return True, self.close_front_tab(pc)
+            if combo in ("alt+f4", "ctrl+w", "ctrl+f4", "ctrl+q") and pc.target:
+                return True, self.close_this_window(pc, pc.target)
+            if combo in ("ctrl+shift+w", "ctrl+shift+q", "ctrl+alt+w"):
+                raise ValueError("that closes everything at once. Use close_tab with a name, or close N")
             before = pc.tiny()
             how = pc.key(text, box) if box is not None else pc.key(text)
             pc.settle()
@@ -1110,7 +1170,9 @@ class Hands:
             x, y, a, b = it["box"]              # the X of the window itself: closed the way that always works
             x0, y0, a0, b0 = pc.box_of(pc.target)
             if x + a > x0 + a0 - 70 and y < y0 + 50 and a < 80:
-                return True, pc.close_window(pc.target)
+                return True, self.close_this_window(pc, pc.target)
+        if it.get("name") and re.search(r"\bclose\b.*\b(tabs?|window)\b", it["name"], re.I):
+            raise ValueError("never press that, it is not clear which one it closes. Use close_tab with the name of the tab, or close N for a window")
         before, picture, moves = {x["hwnd"] for x in pc.windows()}, pc.tiny(), False
         if do == "click_at":
             time.sleep(0.12)

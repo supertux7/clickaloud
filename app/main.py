@@ -11,7 +11,7 @@ import limits
 import questions
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0 beta 8"
+VERSION = "1.0.0 beta 9"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "converse": False, "questions": 1, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",

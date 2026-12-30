@@ -56,9 +56,11 @@ def one(t):
         return "tab close", ""
     if r := m(r"(?:close|get rid of) (?:all|every)(?: of)?(?: the| my| those)? (.{2,40}?) tabs?"):
         return ("tab all", r[1]) if r[1] not in ("other", "open", "browser", "of") else None
-    if r := m(rf"(?:close|exit|x out|get rid of|kill)(?: out)?(?: of)? {THE}(.{{2,40}}?) tab"):
-        return ("tab close", r[1]) if r[1] not in ("other", "last", "first", "next", "previous", "second", "duplicate", "right", "left", "new", "old") and " tab" not in r[1] else None
-    if m(r"(?:open )?(?:up )?(?:a |another )?(?:new|empty|fresh) tab(?: (?:on|in) (?:this|here|(?:the|my|this) (?:browser|window)))?|new tab|open (?:a|another) tab"):
+    if r := m(rf"(?:close|exit|x out|get rid of|kill)(?: out)?(?: of)? {THE}(.{{2,40}}?) tab(?: (?:in|on) (?:the |my )?(?:{BROWSER}|browser))?"):
+        return ("tab close", r[1]) if r[1] not in ("other", "last", "first", "next", "previous", "second", "duplicate", "right", "left", "old") and " tab" not in r[1] else None
+    if r := m(rf"(?:open )?(?:up )?(?:a |another )?(?:new|empty|fresh|blank) tab (?:in|on) (?:the |my )?({BROWSER})(?: browser| window)?|open (?:a|another) tab (?:in|on) (?:the |my )?({BROWSER})(?: browser| window)?"):
+        return "tab new", r[1] or r[2]
+    if m(r"(?:open )?(?:up )?(?:a |another )?(?:new|empty|fresh|blank) tab(?: (?:on|in) (?:this|here|(?:the|my|this) (?:browser|window)))?|new tab|open (?:a|another) tab"):
         return "tab new", ""
     if m(r"(?:go to |switch to )?(?:the )?next tab|switch tabs?|change tabs?"):
         return "tab next", ""
@@ -267,6 +269,8 @@ def fine(step):
         return True
     if what in ("open", "go") and re.fullmatch(rf"(?:{'|'.join(FOLDERS)}) folder", value):
         return True
+    if what == "tab close" and re.fullmatch(r"blank|empty|new|unused", value):
+        return True
     if what in ("open", "go", "close", "tab go", "tab close"):
         return not re.search(r"\b(?:it|this|that|them|one|ones|something|file|folder|newest|latest|last|first|second|other|every|all|start menu|terminal|cmd|powershell|command|named|called|"
                              r"which|where|who|if|when|video|link|page with|results?|settings? for|my own|new|bookmarks?|two|three|four|five|\d+ (?:new|tabs?))\b|\bfrom\b|\bto\b|\bfor\b", value)
@@ -360,15 +364,51 @@ def run(hands, pc, steps):
     return ". ".join(x.rstrip(".") for x in said) + "."
 
 
+def close_tab(hands, pc, name, every):
+    """Closes exactly the tab that is meant. If that is not clear, the user picks. It never guesses."""
+    if not name or every:
+        return pc.close_tab(name, every)
+    try:
+        return pc.close_tab(name)
+    except hands.Stop:
+        raise
+    except Exception as e:
+        names, why = getattr(e, "names", None), str(e)
+        if not names and "no tab called" not in why:
+            raise
+    if not names:
+        pc.use_front()
+        if not pc.in_browser():
+            pc.use_front(__import__("knows").BROWSER)
+        names = [x[2] for x in pc.tabs()] if pc.in_browser() else []
+        ask = f"I don't see anything called \"{name}\". Which tab should I close?"
+    else:
+        ask = "Which one should I close?"
+    hit = hands.pick(ask, names) if names else None
+    if not hit:
+        return f"I closed nothing, because I don't see \"{name}\"" if "don't see" in ask else "okay, everything stays open"
+    try:
+        return pc.close_tab(exactly=hit)
+    except hands.Stop:
+        raise
+    except Exception as e:                      # never on to the AI from here
+        return f"I could not close it: {str(e)[:120]}"
+
+
 def do(hands, pc, what, value, ready):
     """One step. None or an exception means the AI has to look at it."""
     import knows
     if what in ("tab close", "tab all", "tab go"):
         if what == "tab go":
             return pc.go_tab(value)
-        return pc.close_tab(value, what == "tab all")
+        return close_tab(hands, pc, value, what == "tab all")
     if what.startswith(("tab", "page")):
         pc.use_front(knows.BROWSER)
+        if what == "tab new" and value:
+            found = [x for x in pc.windows() if x["app"] == value and not x["closed"]]
+            if not found:
+                return None
+            pc.target = found[0]["hwnd"]
         if not pc.in_browser():
             return None
         key, done = {"tab new": ("ctrl+t", "opened a new tab"), "tab next": ("ctrl+tab", "switched the tab"), "tab last": ("ctrl+shift+tab", "switched the tab"),
@@ -489,10 +529,14 @@ def do(hands, pc, what, value, ready):
         return pc.bring_back(value)
     if what == "close":
         found = pc.open_window(value)
-        if len(found) != 1:                     # no such window, or several: the AI has a look
-            tabs = None if found else value
-            return pc.close_tab(value) if tabs and value in SITES else None
-        return pc.close_window(found[0]["hwnd"])
+        if len(found) > 1:
+            hit = hands.pick("Which window should I close?", [x["title"] for x in found])
+            found = [x for x in found if x["title"] == hit][:1]
+            if not found:
+                return "okay, everything stays open"
+        if found:
+            return pc.close_window(found[0]["hwnd"])
+        return close_tab(hands, pc, value, False)      # maybe it is a tab. The AI never gets to guess what to close
     if what == "go":                            # an open tab, an open window, or else open it
         try:
             return pc.go_tab(value)
