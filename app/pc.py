@@ -82,6 +82,7 @@ class PC:
         self.stopped = lambda: False
         self.uia = self.shell = None
         self.menu, self.menu_at, self.process = [], 0.0, None
+        self.literal = False                    # the user means the name exactly as he says it
         self.browser = ""                       # the one the user wants for this task
         self.undos = []                         # [(what it did, how to take it back)] of the task that is running
         self.shells = {}                        # the terminals it opened: kind -> (process, window)
@@ -1203,8 +1204,12 @@ class PC:
         self.cursor.glide(s["left"] + s["width"] / 2, s["top"] + s["height"] / 2)
 
     # ---- opening things ----
-    def find_app(self, name):
-        """(name, id) of the start menu entry that fits best."""
+    def find_app(self, name, literal=False):
+        """(name, id) of the start menu entry that fits best. literal: the user means the one that is really called that, not the one picked for it."""
+        if literal or self.literal:
+            hit = programs.exact(name, self.menu)
+            if hit:
+                return hit
         want = " ".join(re.findall(r"[a-z0-9+#]+", name.lower()))
         mine = programs.picked(name, self.menu)
         if mine:
@@ -1331,9 +1336,15 @@ class PC:
         def wrong(h):
             return folder and w.class_of(h) == "CabinetWClass"
         # A link often opens in a browser that is there already, maybe without any visible change.
-        end = time.time() + (3 if kind == "url" else 12)
+        start, end = time.time(), time.time() + (3 if kind == "url" else 12)
         while time.time() < end and not self.stopped():
             time.sleep(0.15)
+            if kind == "app" and time.time() - start > 2.5:         # it was open already and only stays as it is
+                name = what[0].lower()
+                there = next((x for x in self.windows() if x["hwnd"] in before and not x["closed"] and x["app"] not in BROWSERS and (name in x["title"].lower() or x["app"] == name.replace(" ", ""))), None)
+                if there:
+                    self.target = there["hwnd"]
+                    break
             new = next((x for x in self.windows() if x["hwnd"] not in before and not wrong(x["hwnd"])), None)
             now = w.user32.GetForegroundWindow()
             if new:
@@ -1351,7 +1362,7 @@ class PC:
         """Opens the start menu, types the name and presses Enter, like a person would."""
         if limits.closed(text, self.cfg["closed_drives"]):
             raise Refused("that is off limits")
-        app = self.find_app(text)
+        app = self.find_app(text, literal=True)
         if not app or limits.closed(app[0]):
             raise Refused(f"there is no program called \"{text[:60]}\" in the start menu")
         s, was = w.screens()[0], set(w.all_windows())

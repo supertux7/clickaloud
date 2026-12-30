@@ -216,6 +216,8 @@ def read(text):
 def fine(step):
     """Is the name really only a name, or is there more to it?"""
     what, value = step
+    if what == "open" and value[:1] == '"':
+        return True
     if what in ("open", "go") and re.fullmatch(rf"(?:{'|'.join(FOLDERS)}) folder", value):
         return True
     if what in ("open", "go", "close", "tab go", "tab close"):
@@ -259,6 +261,10 @@ def plan(pc, what, value):
     if m:
         name, browser = m[1], m[2]
     web = re.search(r" (?:website|site|web ?page|homepage)$", name)
+    m = re.fullmatch(r"\"(.+?)\"?", name)          # the exact name, after the user was asked
+    if m:
+        app = programs.exact(m[1], pc.menu)
+        return (("app", app, ""), "", app[0]) if app and not limits.closed(app[0]) else None
     name = re.sub(r"^(?:the |a |my )|(?: (?:website|site|web ?page|app|program|application|game|browser|folder|homepage))+$", "", name).strip()
     if browser:
         if name in ("new tab", "tab", "window", "new window"):

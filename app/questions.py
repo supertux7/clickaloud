@@ -37,8 +37,9 @@ def group(key, label, ask, trigger, names, web=(), generic=""):
 
 # Things that several programs can do. names: what may be installed. web: works without a program.
 GROUPS = [
-    group("minecraft", "the Minecraft launcher", "Which launcher should I use for Minecraft?",
-          rf"\b{OPEN}\b[^.]*\bminecraft\b(?!\.net|\S*\.\w| (?:website|site|web ?page|videos?|wiki|music|song|trailer|movie|server|folder|mods?|screenshots?|worlds?))", programs.ALSO["minecraft"]),
+    group("minecraft", "the Minecraft launcher", "What should I open for Minecraft?",
+          rf"\b{OPEN}\b[^.]*\bminecraft\b(?!\.net|\S*\.\w| (?:website|site|web ?page|videos?|wiki|music|song|trailer|movie|server|folder|mods?|screenshots?|worlds?))", programs.ALSO["minecraft"],
+          (), rf"(?:{OPEN}) (?:the (?:game )?|my )?minecraft(?: java(?: edition)?)?(?: launcher| game)?"),
     group("music", "your music app", "Where should I play music?",
           r"\b(?:play|put on|start|turn on|listen to|hear)\b (?:me )?(?:some|a bit of|any|my) (?:music|songs?|tunes|playlists?)\b(?! video)|\bput on music\b|\blisten to music\b|\bopen my music(?: app| player)?\b",
           ["spotify", "apple music", "feishin", "youtube music", "tidal", "deezer", "amazon music", "supersonic", "jellyfin media player", "plexamp", "foobar2000", "musicbee", "winamp", "aimp",
@@ -159,22 +160,25 @@ class Picks:
         self.path = path
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            self.all = {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            self.all = {}
+            self.seen = {str(k): list(v) for k, v in (data.pop("_seen", None) or {}).items()}
+            self.all = {str(k): str(v) for k, v in data.items()}
+        except (OSError, ValueError, AttributeError, TypeError):
+            self.all, self.seen = {}, {}
         self.tell()
 
     def tell(self):
         programs.PICKED = {k: v for k, v in self.all.items() if k in programs.ALSO}
 
-    def set(self, key, value):
+    def set(self, key, value, seen=()):
+        """seen: what there was to pick from. If there is more one day, it asks again."""
         if value:
-            self.all[key] = value
+            self.all[key], self.seen[key] = value, list(seen)
         else:
             self.all.pop(key, None)
+            self.seen.pop(key, None)
         self.tell()
         try:
-            self.path.write_text(json.dumps(self.all, indent=2, ensure_ascii=False), encoding="utf-8")
+            self.path.write_text(json.dumps({**self.all, "_seen": self.seen}, indent=2, ensure_ascii=False), encoding="utf-8")
         except OSError:
             pass
 
@@ -183,10 +187,19 @@ class Picks:
         return BY_KEY[key]["label"] if key in BY_KEY else f"\"{key[5:]}\"" if key.startswith("open ") else key
 
 
+def still_good(picks, key, options, menu):
+    """What was picked before, if it is still there and nothing new came that the user did not get to see."""
+    old = picks.all.get(key)
+    if not old or not (old in options or any(n == old for n, _ in menu)):
+        return None
+    new = set(options) - set(picks.seen.get(key, ())) - {old}
+    return None if new else old
+
+
 def there(g, menu):
     """The programs of this group that are installed, with the names they have on this PC, and what works in the browser."""
     out, have = [], {programs.plain(n).replace(" ", ""): n for n, _ in reversed(menu)}
-    for x in g["names"]:
+    for x in [g["key"]] * (g["key"] in g["names"]) + g["names"]:        # one that is really called that comes first
         n = have.get(programs.plain(x).replace(" ", ""))
         if n and n not in out and not limits.closed(n):
             out.append(n)
@@ -224,7 +237,7 @@ def change(text, picks, menu):
             options = there(g, menu)
             hit = match(m[1], options) or next((n for n, _ in menu if programs.plain(n) == programs.plain(m[1])), None)
             if hit and re.fullmatch(r"(?:my |the )?[\w ]{2,24}", m[2]):
-                picks.set(g["key"], hit)
+                picks.set(g["key"], hit, options)
                 return f"Okay, {hit} is {g['label']} from now on."
     m = re.fullmatch(r"(?:ask me again|ask again|forget|change|reset|forget about)(?: (?:about|for|which|what))?(?: (.{2,50}))", t)
     if m:
@@ -241,17 +254,92 @@ def games(menu):
     return [n for n, i in menu if i.startswith(programs.RUN + "steam:")][:6]
 
 
-def find(task, menu, picks, windows=None, much=1):
+SPECIAL = re.compile(r"\b(?:settings?|options|library|page|server|files?|folder|menu|window|tab|tabs|mode|profile|channel|website|site|chat|messages?|documents?|project|level|world|save|mods?|video|music|"
+                     r"and|then|with|on|in|from|to|for|about|it|that|this|my own|games|servers|friends|home|search|updates?|news|inbox|calendar|e-?mails?|mail|new|named|called|bar|list|store|download|downloads|account|panel|terminal|cmd|powershell|browser)\b")
+SMALL = {"the", "my", "a", "game", "app", "program", "edition", "version", "launcher", "software", "tool", "for", "windows", "microsoft", "player", "studio", "manager", "desktop", "pro", "one"}
+
+
+def related(name, menu, without=()):
+    """Installed programs that share a word with this name, or belong to the same game."""
+    words = {x for x in programs.plain(name).split() if len(x) > 2 and x not in SMALL}
+    out = [n for n, _ in menu if words & set(programs.plain(programs.spaced(n)).split()) and not programs.NOT.search(n) and not re.search(r"help|readme|website|documentation|manual", n, re.I)]
+    out.sort(key=lambda n: (len(n), n))
+    for g in GROUPS:
+        if g["key"] in words:
+            out += there(g, menu)
+    return [x for x in dict.fromkeys(out) if x not in without and not limits.closed(x)][:6]
+
+
+def unknown(name, menu):
+    """Is this a name that nothing on this PC clearly has?"""
+    if SPECIAL.search(name) or re.search(r"\w\.\w", name) or len(name.split()) > 5:
+        return False
+    if name in instant.SITES or name.replace(" ", "") in instant.SITES or name in instant.FOLDERS or instant.exact_app(type("Menu", (), {"menu": menu}), name):
+        return False
+    said = programs.plain(name).split()
+    for n, _ in menu:                           # "discord app" is Discord, but "legacy minecraft" is not just Minecraft
+        have = programs.plain(n).split()
+        if have and set(have) <= set(said) and len(said) > len(have):
+            if set(said) - set(have) <= SMALL:
+                return False
+            return True
+    t = programs.plain(name).replace(" ", "")
+    return not any(difflib.SequenceMatcher(None, t, programs.plain(n).replace(" ", "")).ratio() >= 0.8 for n, _ in menu)
+
+
+def not_these(text, menu):
+    """("open minecraft", [Prism Launcher]) for "open minecraft, not prism launcher"."""
+    m = re.search(r"[\s,.;(]*\b(?:but )?(?:not|except|instead of|other than|without|don'?t use|do not use)(?: (?:the|in|with|from|using|for))? ([\w .+-]{3,40}?)\)?\W*$", text, re.I)
+    if not m:
+        return text, []
+    said = programs.plain(m[1])
+    hit = [n for n, _ in menu if programs.plain(n) == said] or [n for n, _ in menu if re.match(rf"{re.escape(said)}\b", programs.plain(n))]
+    return (text[:m.start()], hit) if hit else (text, [])
+
+
+def find(task, menu, picks, windows=None, much=1, last=""):
     """The questions for this request: [{key, ask, options, use}]. key: remembered under this name, or ''. use(answer) gives (request, hint)."""
+    task, without = not_these(task, menu)
     out, t = [], instant.clean(task)
+    # "open "minecraft" from the start menu": exactly that one
+    m = re.fullmatch(rf"{OPEN} (?:the |my )?(?:\"([^\"]+)\"|(.+?))(?: (?:game|app|program|shortcut|item|one))?(?: (?:that is |that's |which is )?(?:from|in|on|out of|with) (?:the |my )?start menu)?", t)
+    if m and (m[1] or t.endswith("start menu") or without):
+        name = m[1] or m[2]
+        hit = programs.exact(name, menu)
+        if hit and hit[0] not in without:
+            g = next((g for g in GROUPS if g["key"] == programs.plain(name)), None)
+            return [{"key": g["key"] if g else "", "ask": None, "options": there(g, menu) if g else (), "tell": bool(g), "use": lambda a, n=hit[0]: (f"open \"{n}\"", "")}]
+    # "it's a separate item in the start menu", right after it opened the wrong thing
+    m = re.fullmatch(r"(?:no |nope |but )*(?:it'?s|its|it is|that'?s|there'?s|there is) (?:a |an |its own )?(?:separate|seperate|different|another|other|own)(?: \w+)?(?: (?:item|one|thing|program|app|game|shortcut))?(?: (?:in|from|on) the start menu)?|"
+                     r"(?:no |nope |but )*(?:it'?s|its|it is) (?:in|on) the start menu", t)
+    before = re.fullmatch(rf"{OPEN} (?:the |my )?(.{{2,50}})", instant.clean(not_these(last or "", menu)[0]))
+    if m and before and much:
+        options = related(before[1], menu)
+        if options:
+            return [which(before[1], options, "Which one is it?")]
+    m = re.fullmatch(r"(?:no |nope )*(?:it'?s|its|it is) (?:called|named) (.{2,40})", t)
+    if m and before:
+        hit = programs.exact(m[1], menu)
+        if hit:
+            return [{"key": f"open {programs.plain(before[1])}", "ask": None, "options": (), "tell": True, "use": lambda a, n=hit[0]: (f"open \"{n}\"", "")}]
+    # a name that nothing here has, like "legacy minecraft": the user knows what it is
+    m = re.fullmatch(rf"(?:open(?: up)?|start(?: up)?|launch|run|play) (?:the |my )?(.{{3,50}})", t)
+    if m:
+        old = picks.all.get(f"open {programs.plain(m[1])}")
+        if old and old not in without and programs.exact(old, menu):
+            return [{"key": "", "ask": None, "options": (), "use": lambda a: (f"open \"{old}\"", "")}]
+        if much and unknown(m[1], menu):
+            options = related(m[1], menu, without)
+            if options:
+                return [which(m[1], options, f"I don't know \"{m[1]}\". Is it one of these?")]
     if len(t) > 400 or re.match(r"(?:click|press|type|scroll|select|hover|copy|paste|drag|hit|tap|read|what|who|why|how|when|where|is|are|does|did)\b", t):
         return out
     for g in GROUPS:
         if not g["trigger"].search(t) or named(g, t):
             continue
-        options = there(g, menu)
-        old = picks.all.get(g["key"])
-        if old and (old in options or any(n == old for n, _ in menu)):
+        options = [x for x in there(g, menu) if x not in without]
+        old = still_good(picks, g["key"], options, menu)
+        if old and old not in without:
             out.append({"key": "", "ask": None, "options": (), "use": lambda a, g=g, old=old: with_program(task, t, g, old)})
         elif len(options) > 1:
             use = lambda a, g=g: with_program(task, t, g, a)
@@ -278,9 +366,9 @@ def find(task, menu, picks, windows=None, much=1):
                        not re.search(r"help|readme|website|documentation|manual|private browsing|safe mode", n, re.I)}, key=lambda n: (len(n), n))
         if len(same) > 1 and not any(programs.plain(n) == name for n in same) and name not in instant.ALSO and name not in instant.FOLDERS and not programs.other(name, menu):
             key, old = f"open {name}", picks.all.get(f"open {name}")
-            use = lambda a: (f"open {a}", "")
+            use = lambda a: (f"open \"{a}\"", "")
             out.append({"key": key, "ask": None if old in same else "Which one do you mean?", "options": same[:7], "use": use} if old not in same else
-                       {"key": "", "ask": None, "options": (), "use": lambda a: (f"open {old}", "")})
+                       {"key": "", "ask": None, "options": (), "use": lambda a: (f"open \"{old}\"", "")})
     m = re.fullmatch(r"(?:close|quit|exit) (?:the |my )?([\w .+#-]{3,30}?)(?: window)?", t)
     if m and windows and not re.search(r"\b(?:and|tab|tabs|all|every|everything|it|this|that)\b", m[1]):
         titles = [x for x in dict.fromkeys(windows(m[1])) if not limits.closed(x)]
@@ -290,28 +378,45 @@ def find(task, menu, picks, windows=None, much=1):
     return out
 
 
+NONE = "None of these"
+
+
+def which(name, options, ask):
+    return {"key": f"open {programs.plain(name)}", "ask": ask, "options": options, "none": True,
+            "use": lambda a: (f"open \"{a}\"", "") if a else (f"open {name}", f"The user says it is none of these programs: {', '.join(options)}. Do not open those.")}
+
+
 def with_program(task, t, g, answer):
     """The request once it is clear with what: a cleaner one, or a hint for the AI."""
     site = answer[:-len(WEB)] if answer.endswith(WEB) else ""
     if g["generic"] and g["generic"].fullmatch(t):
-        return f"open {SITE.get(site, site) if site else answer}", ""
+        return f"open {SITE[site]}" if site in SITE else f"open \"{answer}\"", ""
     if site:
         return task, f"Use {SITE.get(site, site)} in the browser for this, that is {g['label']}."
     return task, f"Use the program {answer} for this, that is {g['label']}."
 
 
-def ask_all(task, menu, picks, ask, windows=None, much=1, log=print):
+def ask_all(task, menu, picks, ask, windows=None, much=1, log=print, last=""):
     """Asks what has to be asked. ask(Ask) gives the answer or None. Returns (request, hints), or (None, what to say) if the user dropped it."""
     hints = []
-    for q in find(task, menu, picks, windows, much)[:2]:
+    for q in find(task, menu, picks, windows, much, last)[:2]:
         if not q["ask"]:
             answer = q["options"][0] if q["options"] else ""
+            if q.get("tell") and q["key"]:      # the user said exactly which one
+                name = q["use"](answer)[0][6:-1]
+                if picks.all.get(q["key"]) != name:
+                    picks.set(q["key"], name, q["options"])
+                    hints.append("!" + name)
         else:
             options = list(q["options"])
-            said = ask(Ask(q["ask"], options + [YOU_PICK]))
+            said = ask(Ask(q["ask"], options + [NONE if q.get("none") else YOU_PICK]))
             if said is None:
                 return None, ""
             t = instant.clean(said)
+            if q.get("none") and (said in (NONE, YOU_PICK) or ANY.fullmatch(t) or re.fullmatch(r"(?:no|none|neither)(?: of (?:them|these|those))?(?: one)?", t)):
+                task, hint = q["use"]("")
+                hints += [hint] if said != YOU_PICK else []
+                continue
             answer = match(said, options) if options else None
             if not answer and DROP.fullmatch(t):
                 return None, "Okay, never mind."
@@ -323,7 +428,7 @@ def ask_all(task, menu, picks, ask, windows=None, much=1, log=print):
             elif not answer and q["key"]:       # another program that is installed, or something the AI has to understand
                 hit = next((n for n, _ in menu if programs.plain(n) == programs.plain(t)), None)
                 if hit:
-                    picks.set(q["key"], hit)
+                    picks.set(q["key"], hit, options)
                     answer = hit
                 else:
                     hints.append(f"Asked \"{q['ask']}\", the user said: {said[:200]}")
@@ -333,7 +438,7 @@ def ask_all(task, menu, picks, ask, windows=None, much=1, log=print):
                 if limits.SECRET.search(answer):
                     return None, "That looks like something secret, so I leave that to you."
             elif q["key"]:
-                picks.set(q["key"], answer)
+                picks.set(q["key"], answer, options)
                 hints.append("!" + answer)
             log(f"asked: {q['ask']} -> {answer[:120]}")
         task, hint = q["use"](answer)

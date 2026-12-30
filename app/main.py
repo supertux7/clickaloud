@@ -11,7 +11,7 @@ import limits
 import questions
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0 beta 5"
+VERSION = "1.0.0 beta 6"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "converse": False, "questions": 1, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
@@ -188,6 +188,7 @@ class App:
         cfg["own"] = ["Clickaloud\\", "SayClick\\", "VoiceBrowser\\"]          # its own folder, also under earlier names
         self.agent.learned = self.learned = learned.Learned(HERE / "learned.json", cfg["closed_drives"])
         self.agent.hurry = lambda: self.stop.is_set() and self.busy or not self.tasks.empty() or not self.running
+        self.asked_before = ""                  # the request before this one, for "it's a separate item in the start menu"
         self.picks, self.asked = questions.Picks(HERE / "picks.json"), None       # which launcher, which music app
         self.hands, self.last_used = None, ("web", 0.0)
         if cfg["whole_pc"] and (os.name == "nt" or cfg.get("make_pc")):
@@ -485,7 +486,8 @@ class App:
                 menu = self.menu()
         new, hints = questions.ask_all(task, menu, self.picks, (lambda q: questions.YOU_PICK) if self.cfg["yolo"] else self.ask,
                                        lambda name: self.hands.quick(lambda pc: [x["title"] for x in pc.open_window(name)]), self.cfg["questions"],
-                                       lambda t: self.show("log", t))
+                                       lambda t: self.show("log", t), self.asked_before)
+        self.asked_before = task
         if new is None:
             if hints and not self.stop.is_set():
                 self.show("note", hints)

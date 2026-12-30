@@ -7,7 +7,7 @@
 - **It runs on your PC**, with Windows 10 or 11. No account, no monthly fee, no cloud AI.
 - **It uses your normal programs and any browser**, like Edge, Firefox or LibreWolf, with its own pointer, so your mouse mostly stays yours.
 - **Clear requests happen at once.** "Close the YouTube tab", "play the video" or "open Steam" do not wait for the AI.
-- **It asks when it matters.** "Which launcher should I use for Minecraft?" Pick one, and it remembers that. You choose how much it asks.
+- **It asks when it matters.** "What should I open for Minecraft?" Pick one, and it remembers that. You choose how much it asks.
 - **It learns your PC.** It remembers what worked, what you told it to remember, and what you told it was wrong.
 - **Your own shortcuts.** "Make a shortcut called gaming mode that opens Steam and Discord." And "undo that" takes the last thing back.
 - **Talk normally.** Say "let's talk" and you don't need the wake word until you say "that's all".

@@ -5,7 +5,7 @@ import json, re, threading, time
 import limits
 
 VAGUE = re.compile(r"^\W*(no|nope|not|again|wrong)\b|^\W*(?:\w+ ){1,2}(it|that|this|them|one)\W*$", re.I)
-FOLLOW = re.compile(r"^\W*you\b|\b(keep going|go on|continue|try again|(did ?n.?t|not|have ?n.?t) (\w+ ){0,3}yet|still (not|has ?n.?t|did ?n.?t)|instead|this time)\b", re.I)      # only makes sense after the task before
+FOLLOW = re.compile(r"^\W*you\b|\b(keep going|go on|continue|try again|(did ?n.?t|not|have ?n.?t) (\w+ ){0,3}yet|(separate|seperate|different) (item|one|thing|program)|from the start menu|still (not|has ?n.?t|did ?n.?t)|instead|this time)\b", re.I)      # only makes sense after the task before
 SHAKY = re.compile(r"^(window|close|screen|maximize|minimize)( w?\d+)$|^click_at\b|\[\d+\]|^\w+ \d+$")       # numbers and places are different every time
 STOP = set("""a about after again all also an and any are as at be because been but by can could did do does for from get go got had has have he
 her here him his how i if in into is it its just know let like me more my no not now of on one or our out really she should so some tell than that

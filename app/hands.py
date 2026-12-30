@@ -115,7 +115,7 @@ FRESH = re.compile(r"^\W*(please )?(open|launch|start|search|look up|google|find
 
 
 # "done Let me check the page" is a plan and not a result
-PLAN = re.compile(r"^\W*(?:ok(?:ay)?,? )?(?:let me|let's|i'?ll|i will|i(?:'?m| am) (?:going to|now|about to|checking|looking|opening|trying|searching)|i (?:need|have|want) to|now i|next,? i|first,? i|"
+PLAN = re.compile(r"(?:^|[.!:]\s+)\W*(?:ok(?:ay)?,? )?(?:let me|let's|i'?ll|i will|i(?:'?m| am) (?:going to|now|about to|checking|looking|opening|trying|searching)|i (?:need|have|want) to|now i|next,? i|first,? i|"
                   r"checking|looking (?:for|at)|searching|trying|going to|one moment|the next step)\b", re.I)
 UNSURE = re.compile(r"\bshould (?:now )?(?:be|start|begin|open|appear|show|load|have)\b|\bhopefully\b|\bprobably\b", re.I)
 PRESS = re.compile(r"^\W*(?:(?:please|now|then|and|just|can you|could you)\s+)*(?:click|press|hit|tap|select|check|tick|pick|choose|double.?click|right.?click)\b", re.I)
@@ -290,7 +290,13 @@ class Hands:
         if not self.history:
             return "There is nothing to undo.", None
         task, undos, steps = self.history.pop()
-        by_ai = f"Undo what you did for the task \"{task[:200]}\". You did this, take back only that: {'; '.join(steps)[:900]}"
+        only_looked = all(re.match(r"(?:double_)?click (?:list item|tab|text|link|data item|tree item)|click button \"(?:launch|play|start|open|next|back|search|run|ok|cancel|close)\"|search|"
+                                   r"key \"?(?:f5|ctrl\+(?:t|l|f|tab)|escape|alt\+(?:left|right)|page ?(?:up|down))|(?:run|terminal) \"get-", x, re.I) for x in steps)
+        if steps and only_looked and not undos:
+            return "There is nothing to take back, I only looked and clicked around. If something is running, say \"close it\".", None
+        steps = [] if only_looked else steps
+        by_ai = f"Undo what you did for the task \"{task[:200]}\". You did this, take back only that: {'; '.join(steps)[:900]}. " \
+                "If that can not be taken back, say so with done. Never select or start anything else"
         if steps:
             return None, by_ai
 
@@ -516,6 +522,7 @@ class Hands:
                              self.cfg.get("room", 9500))
         pc.target = None
         pc.use_browser(self.which_browser(task))
+        pc.literal = bool(re.search(r"start menu|shortcut|\"[^\"]+\"|\bnot (?:the |in |with |from )?[a-z]|exactly|called|named", task, re.I))
         self.want_picture = bool(ABOUT.search(task) or SCREEN.search(task))
         if not FRESH.search(task) and not SCREEN.search(task):      # most likely it is about a window that is open
             pc.use_front(knows.BROWSER if knows.IN_BROWSER.search(task) else (), task)
@@ -577,6 +584,8 @@ class Hands:
         if not scene["photo"] and scene["items"] < 5 and scene["win"]:
             scene["photo"] = pc.picture(pc.target, scene["win"], [], pc.hide)
         self.want_picture = False
+        if not self.talk:                       # a new chat was started in this moment
+            raise Stop()
         if scene["photo"]:
             self.on("photo", scene["photo"])
         while self.inbox:

@@ -126,6 +126,12 @@ def found(menu, drives=(), log=print):
     return out
 
 
+def exact(name, menu):
+    """The program that has exactly this name."""
+    want = plain(name).replace(" ", "")
+    return next(((n, i) for n, i in menu if plain(n).replace(" ", "") == want), None) if want else None
+
+
 def picked(name, menu):
     """What the user picked for this name. That counts more than a program that is really called that."""
     want = re.sub(r"^(the|my) | (game|app|launcher|java|java edition)$", "", plain(name))
