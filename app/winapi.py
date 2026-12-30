@@ -204,6 +204,26 @@ def screens():
     return sorted(out, key=lambda s: (not s["main"], s["left"], s["top"]))
 
 
+def move_to(hwnd, new, old):
+    """Puts a window on another screen, at the same place and with the same size, as far as it fits. A maximized one is maximized there."""
+    big = bool(user32.IsZoomed(hwnd))
+    if big or user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)
+        time.sleep(0.12)
+    x, y, a, b = rect_of(hwnd)
+    if big:                                     # its normal size may belong to yet another screen
+        x, y = old["left"] + old["width"] // 8, old["top"] + old["height"] // 8
+    a, b = min(a, new["width"]), min(b, new["height"] - 48)
+    x = new["left"] + max(0, min(int((x - old["left"]) * new["width"] / old["width"]), new["width"] - a))
+    y = new["top"] + max(0, min(int((y - old["top"]) * new["height"] / old["height"]), new["height"] - 48 - b))
+    for _ in range(2):                          # the second time with the scaling of that screen
+        user32.SetWindowPos(hwnd, None, int(x), int(y), int(a), int(b), 0x14)
+        time.sleep(0.08)
+    if big:
+        user32.ShowWindow(hwnd, 3)
+        time.sleep(0.15)
+
+
 def text_of(hwnd, f=None):
     b = ctypes.create_unicode_buffer(400)
     (f or user32.GetWindowTextW)(hwnd, b, 400)

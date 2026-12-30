@@ -9,6 +9,7 @@ import numpy as np
 
 import limits
 import programs
+import screens
 import winapi as w
 
 HERE = Path(__file__).resolve().parent
@@ -82,6 +83,7 @@ class PC:
         self.stopped = lambda: False
         self.uia = self.shell = None
         self.menu, self.menu_at, self.process = [], 0.0, None
+        self.name_screens = False               # the task is about a certain screen
         self.literal = False                    # the user means the name exactly as he says it
         self.browser = ""                       # the one the user wants for this task
         self.undos = []                         # [(what it did, how to take it back)] of the task that is running
@@ -251,15 +253,22 @@ class PC:
                 self.target = None
                 return self.nothing(ws)
         front = w.user32.GetForegroundWindow()
-        head = ""
+        head, all_ = "", w.screens()
+        called = screens.names(all_)
+
+        def place(h):
+            """On which screen it is, if there are several."""
+            return "" if len(all_) < 2 else ", minimized" if w.user32.IsIconic(h) else f", {called[screens.of(w.rect_of(h), all_)]} screen"
         if win:
-            head = f"Window you work in: \"{win['title']}\" ({win['app']})" + (", minimized" if w.user32.IsIconic(h) else "") + "\n"
-        shown = [f"w{i} \"{x['title'][:50]}\" ({x['app']})" + (" in front" if x["hwnd"] == front else "")
+            head = f"Window you work in: \"{win['title']}\" ({win['app']}{place(h)})" + (", minimized" if len(all_) < 2 and w.user32.IsIconic(h) else "") + "\n"
+        shown = [f"w{i} \"{x['title'][:50]}\" ({x['app']}{place(x['hwnd'])})" + (" in front" if x["hwnd"] == front else "")
                  for i, x in enumerate(ws, 1) if not x["closed"] and x["hwnd"] != h][:9]
         self.order = [x["hwnd"] if not x["closed"] else None for x in ws]
-        n = len(w.screens())
+        n = len(all_)
+        if self.name_screens and n > 1:
+            head += "Screens: " + ", ".join(f"{i} {x}" for i, x in enumerate(called, 1)) + "\n"
         head += ("Other windows: " if win else "Open windows: ") + ("; ".join(shown) or "none") + "\n"
-        head += "" if win else f"The picture shows screen {self.screen + 1} of {n}.\n" if picture else ""
+        head += "" if win else f"The picture shows screen {self.screen + 1} of {n}" + (f", the {called[self.screen]} one" if n > 1 and self.screen < n else "") + ".\n" if picture else ""
         photo = self.picture(h, win, ws, hide) if picture else None
         if win and w.user32.IsHungAppWindow(h):
             lines = ["(this program does not answer right now, it may still be loading. Do not wait for it more than once)"]
@@ -742,6 +751,13 @@ class PC:
         """inside: the thing that gets the key, if it does not have the cursor yet."""
         if combo.lower().replace(" ", "") == "alt+f4":
             return self.close()
+        side = re.fullmatch(r"(?:win\+shift|shift\+win)\+(left|right)", combo.lower().replace(" ", ""))
+        if side and self.target and len(w.screens()) > 1:
+            all_, now = w.screens(), self.screen_now()
+            order = sorted(range(len(all_)), key=lambda i: all_[i]["left"])
+            i = order.index(now) + (1 if side[1] == "right" else -1)
+            self.move(str(order[i % len(order)] + 1))
+            return "quietly"
         size = {"win+up": "maximize", "win+down": "minimize"}.get(combo.lower().replace(" ", ""))
         if size and self.target:                # exactly, and also if that window is not in front
             self.size(size)
@@ -992,6 +1008,11 @@ class PC:
             if found:
                 return found
         self.target = here
+        titles = [(None, 0, re.sub(r"\s[-\u2014]\s[^-\u2014]*$", "", x["title"]), x["hwnd"], True) for x in self.windows() if x["app"] in BROWSERS and not x["closed"]]
+        hit = self.meant(name, titles)          # its tabs could not be read, but the window has the name of the tab in front
+        if hit:
+            self.target = hit[0][3]
+            return [(None, 0, hit[0][2], w.rect_of(self.target), True)]
         raise Refused(f"there is no tab called \"{name[:50]}\"")
 
     def press_tab(self, tab, button="left"):
@@ -1096,6 +1117,14 @@ class PC:
 
         def button(pattern):
             return next((x for x in every if x[1] in (50000, 50031, 50002, 50020) and re.match(pattern, x[2], re.I)), None)
+        if what == "live":
+            b = button(r"(skip ahead to |go |jump to |back to )?live\b|watching live")
+            if not b:
+                raise Refused("there is no live button on the page right now")
+            if b[2].lower().startswith("watching"):
+                return "it is live already"
+            self.press_part(b)
+            return "it is live now"
         number = re.match(r"\d+", what)
         play, pause = button(r"(play|replay|resume)( video)?( \(k\)|$| keyboard)"), button(r"pause( video)?( \(k\)|$| keyboard)")
         if what == "play" and pause:
@@ -1124,7 +1153,7 @@ class PC:
             self.press_part(found[n - 1])
             self.page_opens(tidy(old, 80))
             return f"opened the video \"{title[:80]}\""
-        raise Refused("video needs play, pause, mute, unmute, skip, next, full screen or a number")
+        raise Refused("video needs play, pause, mute, unmute, skip, next, live, full screen or a number")
 
     # ---- windows ----
     def size(self, how, h=None):
@@ -1138,6 +1167,54 @@ class PC:
         self.can_undo("the window is as before", lambda: w.user32.ShowWindowAsync(h, was))
         time.sleep(0.25)
         return {"maximize": "the window is maximized", "minimize": "the window is minimized", "restore": "the window has its normal size"}[how]
+
+    def screen_now(self, h=None):
+        return screens.of(w.rect_of(h or self.target), w.screens()) if h or self.target else 0
+
+    def move(self, where, h=None):
+        """Puts a window on another screen: left, right, main, other, 2."""
+        h, all_ = h or self.target, w.screens()
+        if not h or not w.user32.IsWindow(h):
+            raise Refused("choose a window first")
+        if self.info(h)["closed"]:
+            raise Refused("that window is off limits")
+        if len(all_) < 2:
+            raise Refused("there is only one screen")
+        now = self.screen_now(h)
+        to = screens.pick(where, all_, now)
+        if to is None:
+            raise Refused(f"there is no such screen. There are: {', '.join(screens.names(all_))}")
+        name = screens.names(all_)[to]
+        if to == now:
+            return f"it is on the {name} screen already"
+        w.move_to(h, all_[to], all_[now])
+        if self.screen_now(h) != to:
+            raise Refused("the window did not move, maybe it runs as administrator")
+        self.can_undo("moved the window back", lambda: w.move_to(h, all_[now], all_[to]))
+        x, y, a, b = w.rect_of(h)
+        self.cursor.glide(x + a / 2, y + min(40, b / 2))
+        return f"moved it to the {name} screen"
+
+    def on_screen(self, where, apps=()):
+        """The window that is on top on this screen, best one of these programs."""
+        all_ = w.screens()
+        i = screens.pick(where, all_, self.screen_now()) if len(all_) > 1 else None
+        here = [x for x in self.windows() if not x["closed"] and not w.user32.IsIconic(x["hwnd"]) and screens.of(w.rect_of(x["hwnd"]), all_) == i] if i is not None else []
+        return next((x["hwnd"] for x in here if x["app"] in apps), None) or (here[0]["hwnd"] if here and not apps else None)
+
+    def browser_window(self, has="", other=False):
+        """A browser window: the one with this tab or title, or another one than the one in front."""
+        found = [x for x in self.windows() if x["app"] in BROWSERS and not x["closed"]]
+        if has:
+            old = self.target
+            try:
+                self.with_tab(has)
+                return self.target
+            except Refused:
+                self.target = old
+            hit = self.meant(has, [(None, 0, x["title"], x["hwnd"], False) for x in found])
+            return hit[0][3] if hit else None
+        return next((x["hwnd"] for x in found[1:]), None) if other else found[0]["hwnd"] if found else None
 
     def open_window(self, name):
         """The open windows that the user means with this name, the front one first."""
@@ -1281,9 +1358,16 @@ class PC:
         close = difflib.get_close_matches(t.lower(), [a.lower() for a, _ in self.menu], 4, 0.4)
         raise Refused(f"nothing called \"{t}\" was found" + (f". Similar: {', '.join(close)}" if close else ""))
 
-    def open(self, plan):
+    def open(self, plan, inside=None):
+        """inside: the browser window that a website should open in."""
         kind, what, _ = plan
-        browser = self.browser or self.cfg.get("browser_exe")
+        if inside and kind == "url" and w.user32.IsWindow(inside) and w.app_of(inside) in BROWSERS:
+            w.front(inside)                     # browsers open links in the window that was used last
+            time.sleep(0.2)
+            path = w.path_of(inside)
+        else:
+            path = ""
+        browser = path or self.browser or self.cfg.get("browser_exe")
         before = {x["hwnd"] for x in self.windows()}
         front = w.user32.GetForegroundWindow()
         old = w.text_of(front)

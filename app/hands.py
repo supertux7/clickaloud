@@ -5,10 +5,11 @@ import instant
 import knows
 import learned
 import limits
+import screens
 from talk import Talk, grammar, parse
 
 ACTS = {"open": "t", "start_menu": "t", "search": "t", "click": "n", "double_click": "n", "right_click": "n", "click_at": "t", "type": "nt", "type_enter": "nt", "key": "t",
-        "scroll_down": "n?", "scroll_up": "n?", "scroll_to": "t", "tab": "t", "close_tab": "t?", "video": "t", "window": "w", "close": "w?", "maximize": "w?", "minimize": "w?", "popup": "",
+        "scroll_down": "n?", "scroll_up": "n?", "scroll_to": "t", "tab": "t", "close_tab": "t?", "video": "t", "window": "w", "close": "w?", "maximize": "w?", "minimize": "w?", "popup": "", "move": "t",
         "screen": "s", "look": "", "screenshot": "", "find": "t", "delete": "t", "run": "t", "terminal": "t", "volume": "t", "web": "t", "wait": "d?", "ask": "t", "done": "t"}
 CHECK = {"type": "object", "additionalProperties": False, "required": ["missing", "finished"],
          "properties": {"missing": {"type": "string"}, "finished": {"type": "boolean"}}}
@@ -33,12 +34,13 @@ scroll_down, scroll_up: the window, or a part of it with a number behind
 scroll_to X: scroll until the words X show up, like scroll_to Comments. Much faster than scrolling step by step.
 tab X: switch to the open browser tab whose name has X, like tab youtube
 close_tab X: close that tab. close_tab alone closes the one in front.
-video X: X is play, pause, mute, unmute, skip, next, full screen, or 1, 2, 3 for the first, second, third video on the page
+video X: X is play, pause, mute, unmute, skip, next, live, full screen, or 1, 2, 3 for the first, second, third video on the page
 window N: work in another open window, N is the number after w
 close N: close window N, or close alone for the window you work in. Close only what the user named, one by one. Never end programs
 with Stop-Process unless they hang or the user says so, because unsaved work is lost.
 popup: close the message, tour or small window that is in the way. Always try this first for that.
 maximize N, minimize N: a window, or alone for the one you work in
+move X: put the window you work in on another screen, like move left, move right, move main or move other. move 3 left does it for window 3
 screen N: look at a whole screen, 1 is the main screen
 look: get a picture of the window, when the text is not enough
 find X: search files and folders by name
@@ -78,6 +80,10 @@ Rules:
 - Never say something is done if it did not happen. Before you say you can not do it, try at least two other ways. Never invent facts.
 - Never make up a web address. Open a site only if you know its address for sure, else use search. A part of a program, like a tab in
   Steam, is inside that program, not a website.
+- "On the left monitor" says which window is meant, or where it should be. Each window says on which screen it is. If the right one is there already, work in it with
+  window N. To put one somewhere else use move. Never use keys, clicks or commands to move windows.
+- To open a website in a certain browser window, first window N, then open.
+- "It" can be the video they are watching: "unmute it" is video unmute.
 - Games: open NAME starts an installed game at once, also one from Steam. Do not look for it in the Steam window. If it is not found, it is not on Steam, so try
   find NAME, then its own launcher. A game has no numbers, so use look and click_at there, and look after every click.
 - If scrolling three times did not show it, it is not there. Use a search box, scroll_to or another way.
@@ -99,7 +105,7 @@ WEB = "web X: do a whole job on websites, X says what. Always use this for thing
 ABOUT = re.compile(r"\b(bookmarks?|icons?|video|play|see|look(ing)?|showing|picture|image|photo|colou?r|this|here)\b", re.I)      # worth a picture right away
 QUIET = {"ctrl+a", "ctrl+c", "ctrl+s", "ctrl+x", "ctrl+insert", "home", "end", "ctrl+home", "ctrl+end", "tab"}      # often change nothing you can see
 SIMPLE = {"delete", "terminal", "open", "close", "start_menu", "search", "click", "double_click", "key", "type", "type_enter", "window", "scroll_down", "scroll_up", "screenshot",
-          "volume", "wait", "tab", "close_tab", "video", "scroll_to", "maximize", "minimize", "run", "popup"}
+          "volume", "wait", "tab", "close_tab", "video", "scroll_to", "maximize", "minimize", "run", "popup", "move"}
 PAUSE = re.compile(r"\b(wait|seconds?|minutes?|pause for|timer|in a (bit|moment)|until)\b", re.I)       # the user wants a pause. Else nobody waits, it only costs time
 SCREEN = re.compile(r"\b(screens?|monitors?|desktop)\b", re.I)
 ONCE = {"open", "start_menu", "terminal", "run", "find", "search", "volume", "screenshot", "web", "video", "tab"}        # once is enough, if it worked
@@ -499,6 +505,7 @@ class Hands:
         self.rejected = self.bad = 0
         self.no_use, self.fresh_page = None, False      # what did nothing, and whether a page was just opened
         self.last_press = self.last_key = None
+        self.where_done, self.chosen = {}, None     # in which window it did what, and the window it chose itself
         self.spots, self.rolls, self.typed = [], 0, None        # where it clicked on the picture, how often it scrolled, and the box it typed into last
         self.plans, self.no_file = 0, 0         # how often it said what it wants to do instead of doing it, and that a download is there when it is not
         self.strict = bool(learned.WRONG.search(task))      # the last try was not good, so this one is checked for sure
@@ -526,6 +533,13 @@ class Hands:
         self.want_picture = bool(ABOUT.search(task) or SCREEN.search(task))
         if not FRESH.search(task) and not SCREEN.search(task):      # most likely it is about a window that is open
             pc.use_front(knows.BROWSER if knows.IN_BROWSER.search(task) else (), task)
+        where = screens.named(task)
+        pc.name_screens = bool(where or SCREEN.search(task))
+        if where and hasattr(pc, "on_screen"):  # "on the left monitor": start with what is there
+            there = pc.on_screen(where, knows.BROWSER) if re.search(r"\b(video|stream\w*|live|streem|tab|page|site|website|youtube|twitch|recommended|link)\b", task, re.I) else pc.on_screen(where)
+            if there:
+                pc.target = self.chosen = there
+                self.want_picture = True
         limit = self.cfg["max_steps"]
         while True:
             self.check()
@@ -678,7 +692,7 @@ class Hands:
             self.note("the window changed, so the rest was skipped")
             return False
         what = self.describe(a)
-        if a["do"] in ONCE and what in self.trace and not AGAIN.search(task):
+        if a["do"] in ONCE and what in self.trace and not AGAIN.search(task) and self.where_done.get(what, pc.target) == pc.target:       # in another window it is something else
             p["skipped"].append(what[:90])
             return True
         if a["do"] not in SIMPLE:
@@ -687,6 +701,7 @@ class Hands:
         p["last"] = a["do"]
         smooth = self.smooth
         go_on = self.act(a, scene)
+        self.where_done[what] = pc.target
         self.smooth = self.smooth and smooth
         return go_on
 
@@ -817,6 +832,11 @@ class Hands:
             if n:
                 pc.window(n)
             return True, pc.size(do)
+        if do == "move":
+            m = re.match(r"\[?w?(\d+)\]?\s+(\S.*)$", text)
+            if m:
+                pc.window(int(m[1]))
+            return True, pc.move(m[2] if m else text)
         if do == "popup":
             out = pc.popup()
             return out.startswith("pressed \""), out
@@ -885,6 +905,8 @@ class Hands:
             text = pc.unwrap(text)
             if not text:
                 raise ValueError("run needs a command")
+            if re.search(r"sendkeys|setwindowpos|movewindow|mouse_event|keybd_event", text, re.I):
+                raise ValueError("windows, keys and clicks do not work with a command. Use move left to put a window on another screen, key X for keys and click N for buttons")
             program = pc.just_open(text)
             if program:
                 plan = pc.plan_open(program)
@@ -918,13 +940,15 @@ class Hands:
             if not self.allowed(plan[2]):
                 return False, "the user said no. Do not try this again another way"
             self.fresh_page = plan[0] == "url"
-            out = pc.open(plan)
+            out = pc.open(plan, self.chosen) if self.chosen and self.chosen == pc.target and plan[0] == "url" else pc.open(plan)
             self.opened(plan, pc)
             return True, out
         if do == "start_menu":
             return True, pc.start_menu(text)
         if do == "window":
-            return True, f"now in \"{pc.window(n)}\""
+            said = f"now in \"{pc.window(n)}\""
+            self.chosen = pc.target
+            return True, said
         # everything from here happens inside the window
         win["words"] = win.get("title", "") + " " + " ".join(scene["lines"])[-1500:] if scene["items"] < 14 else win.get("title", "")
         it = pc.item(n) if n and do not in ("key", "click_at") else None

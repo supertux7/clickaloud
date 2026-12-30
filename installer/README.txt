@@ -38,9 +38,10 @@ Settings              browser, history, wake word, your own rules, shortcuts, ca
 DONE AT ONCE
 Clear requests do not wait for the AI, they just happen:
   Tabs                "close the tab", "close the YouTube tab", "go to the GitHub tab", "reopen the closed tab", "go back", "refresh"
-  Videos              "play the video", "pause", "play the second video", "skip the ad", "full screen", "next song"
+  Videos              "play the video", "pause", "play the second video", "skip the ad", "go live", "unmute it", "full screen", "next song"
   Scrolling           "scroll down a bit", "scroll to the bottom", "scroll to the comments", "keep scrolling" (until you say stop)
   Opening             "open Steam and YouTube", "go back to my dashboard", "close it", "maximize the window"
+  Screens             "move Steam to the left monitor", "open YouTube on the right monitor", "open YouTube in the other window"
   Sound               "volume 30", "turn it down a bit", "mute"
   Searching           "google banana bread", "search YouTube for lofi music"
   Typing              "type hello there" writes where the cursor is. "again" does the last thing once more

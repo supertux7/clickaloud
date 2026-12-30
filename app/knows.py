@@ -42,7 +42,7 @@ TIPS = [
     (r"volume|louder|quieter|sound", "The volume action sets the exact volume, mute or unmute. "
      "Sound settings and the output device: open ms-settings:sound. Volume per program: open ms-settings:apps-volume."),
     (r"maximi|minimi|full ?screen|move .*(window|screen|monitor)|snap|side by side|hide .*window", "Windows: maximize and minimize are actions. key win+left and "
-     "win+right put it on one half, win+shift+left and win+shift+right move it to the next screen, win+d shows the desktop, f11 is full screen."),
+     "win+right put it on one half, move left, move right or move main puts it on another screen, win+d shows the desktop, f11 is full screen."),
     (r"close|quit|exit", "To close a window use close N with its number, several in one answer. Some programs then stay next to the clock, that counts as closed. Only if a program hangs: run Stop-Process -Name program"),
     (r"task manager|process|hangs|frozen|not responding|using .*(memory|cpu)", "run is best for this: Get-Process shows programs, Stop-Process -Name x ends one. "
      "Windows Explorer (the taskbar and desktop) is called explorer, run Stop-Process -Name explorer -Force and Windows starts it again by itself."),

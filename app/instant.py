@@ -4,6 +4,7 @@ import re
 
 import limits
 import programs
+import screens
 
 UNDO = re.compile(r"(?:undo|take back|reverse|revert)(?: (?:that|it|this|the last (?:thing|one|step|action)|what you (?:just )?did))?|(?:take|put) (?:that|it) back|bring (?:that|it) back")
 SITES = {"youtube": "youtube.com", "google": "google.com", "gmail": "mail.google.com", "reddit": "reddit.com", "twitch": "twitch.tv", "netflix": "netflix.com",
@@ -27,7 +28,7 @@ POLITE = re.compile(r"^(?:(?:please|now|then|and|so|ok|okay|hey|um|uh|well|just|
                     r"i(?:'d| would) like you to|you can|let's|lets|try to|quickly|quick) )+")
 TAIL = re.compile(r"(?: (?:please|now|for me|real quick|quickly|again please|thanks|thank you|right now|then|okay|ok))+$")
 # These are complete the moment they are said, so the ears do not have to wait for more.
-SURE = {"tab close", "tab new", "tab next", "tab last", "tab again", "tab all", "page back", "page forward", "page reload", "video", "media", "volume", "keys", "size", "scroll", "scroll on"}
+SURE = {"tab close", "tab new", "tab next", "tab last", "tab again", "tab all", "page back", "page forward", "page reload", "video", "media", "volume", "mute it", "move", "keys", "size", "scroll", "scroll on"}
 
 
 def clean(text):
@@ -64,6 +65,14 @@ def one(t):
         return "tab again", ""
     if r := m(rf"{GO} {THE}(.{{2,40}}?) tab"):
         return "tab go", r[1]
+    # ---- which window or screen ----
+    if r := m(rf"(?:move|put|drag|send|throw|bring|shift) {THE}(.{{0,40}}?)(?: ?window)?(?: over| back)? (?:to|on|onto|in) (?:the |my )?({screens.SCREEN})"):
+        name = "" if r[1].strip() in ("", "it", "this", "that", "current", "this program", "that program") else r[1].strip()
+        return ("move", f"{name}\n{r[2]}") if not re.search(r"\b(?:tab|file|folder|mouse|cursor|icon|taskbar)\b", name) else None
+    if r := m(rf"{OPEN} {THE}(.{{2,40}}?) (?:on|in|at) (?:the |my )?({screens.SCREEN})"):
+        return "open on", f"{r[1]}\n{r[2]}"
+    if r := m(rf"{OPEN} {THE}(.{{2,40}}?) (?:in|on) (?:the |my )?(other |second )?(?:(?:{BROWSER}) )?(?:browser )?window(?: (?:with|that has|which has|where) (?:the |my )?(.+?)(?: tabs?)?(?: is)?(?: open| in it| on it)?)?"):
+        return ("open in", f"{r[1]}\n{'other' if r[2] else ''}\n{r[3] or ''}") if r[2] or r[3] else None
     # ---- the page ----
     if m(r"(?:go )?back(?: (?:a|one) page| to the (?:last|previous) page)?|previous page"):
         return "page back", ""
@@ -95,6 +104,10 @@ def one(t):
         return ("video", str(number(r[1]))) if number(r[1]) else ("video", "play") if r[1] in ("a", "any", "some") else None
     if m(rf"(un)?mute {THE}{VIDEO}"):
         return "video", "unmute" if t.startswith("un") else "mute"
+    if m(r"(?:(?:click|press|hit)(?: on)? )(?:the )?live(?: button)?|(?:go|jump|skip|get|catch up)(?: back| ahead)?(?: to)? (?:the )?live(?: (?:broadcast|stream|part|button))?"):
+        return "video", "live"
+    if r := m(r"(un ?)?mute (?:it|this|that)"):
+        return "mute it", "unmute" if r[1] else "mute"
     if m(rf"skip(?: {THE}(?:ads?|commercial|advertisement))?|(?:hit|press|click)(?: on)? (?:the )?skip(?: ads?)?(?: button)?"):
         return "video", "skip"
     if m(rf"(?:next|skip (?:this|to the next)|play the next|go to the next) {VIDEO}"):
@@ -285,11 +298,11 @@ def run(hands, pc, steps):
     """Does the steps. Returns what to say, or None if the AI should do it instead, but only before anything was done."""
     plans, said = {}, []
     for i, (what, value) in enumerate(steps):
-        if what in ("open", "go"):
+        if what in ("open", "go", "open on", "open in"):
             if what == "go":
                 continue
             try:
-                plans[i] = plan(pc, what, value)
+                plans[i] = plan(pc, "open", value.split("\n")[0])
             except Exception as e:              # off limits, or not there. The AI tells the user why
                 hands.log(f"hands: {what} {value}: {e}")
                 return None
@@ -348,6 +361,47 @@ def do(hands, pc, what, value, ready):
     if what == "media":
         pc.key(value)
         return {"playpause": "done", "nexttrack": "next song", "previoustrack": "previous song"}[value]
+    if what == "mute it":                       # the video, or the whole PC
+        import sound
+        if value == "mute" or not sound.volume(None, None)[1]:
+            pc.use_front(knows.BROWSER)
+            if pc.in_browser():
+                try:
+                    return pc.video(value)
+                except hands.Stop:
+                    raise
+                except Exception as e:
+                    hands.log(f"hands: {value} it: {e}")
+        return pc.volume(value)
+    if what == "move":
+        name, where = value.split("\n")
+        if name:
+            found = pc.open_window(name)
+            h = found[0]["hwnd"] if len(found) == 1 else pc.browser_window(name) if not found else None
+            if not h:
+                return None
+            pc.target = h
+        else:
+            pc.use_front()
+        return pc.move(where) if pc.target else None
+    if what == "open on":
+        name, where = value.split("\n")
+        plan_, browser, called = ready
+        there = pc.on_screen(where, knows.BROWSER) if plan_[0] == "url" and not browser else None
+        out = pc.open(plan_, there) if there else pc.open(plan_)
+        hands.opened(plan_, pc)
+        if not pc.target or out.startswith("started it"):
+            return f"{proper(called)} is starting, but I could not move it yet"
+        said = pc.move(where)
+        return f"{proper(called)} is open on the {said.split(' the ')[1].replace(' already', '')}"
+    if what == "open in":
+        name, other, has = value.split("\n")
+        h = pc.browser_window(has, bool(other))
+        if not h or ready[0][0] != "url":
+            return None
+        pc.open(ready[0], h)
+        hands.opened(ready[0], pc)
+        return f"{proper(ready[2])} is open in that window"
     if what == "volume":
         if value[0] in "+-":
             import sound
