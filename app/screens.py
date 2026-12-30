@@ -2,6 +2,7 @@
 import re
 
 WORDS = r"(?:(?:far|top|bottom|upper|lower) )?(?:left|right|top|bottom|upper|lower|main|primary|middle|center|centre|first|second|third|fourth|other|next|leftmost|rightmost|\d)(?:[ -]?(?:hand|most))?(?: side)?"
+SIDE = r"(?:far )?(?:left|right|main)(?: side)?"         # "move it to the left", without the word screen
 SCREEN = rf"{WORDS} (?:monitor|screen|display)"
 NAMED = re.compile(rf"\b({WORDS}) (?:monitor|screen|display)\b|\b(?:monitor|screen|display) (?:number )?(\d|one|two|three|four)\b|\b(?:monitor|screen|display)s? (?:on|to|at) (?:the |my )?(left|right|top|bottom)\b", re.I)
 COUNT = {"first": 1, "one": 1, "second": 2, "two": 2, "third": 3, "three": 3, "fourth": 4, "four": 4}

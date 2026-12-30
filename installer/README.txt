@@ -42,6 +42,9 @@ Clear requests do not wait for the AI, they just happen:
   Scrolling           "scroll down a bit", "scroll to the bottom", "scroll to the comments", "keep scrolling" (until you say stop)
   Opening             "open Steam and YouTube", "go back to my dashboard", "close it", "maximize the window"
   Screens             "move Steam to the left monitor", "open YouTube on the right monitor", "open YouTube in the other window"
+                      "move just this tab to the left" takes one tab out and puts it there, the others stay
+  It                  "it" is what was used last: "open Minecraft", "move it to the right", "close it". If that is not clear, it asks
+  Closed too much     "reopen the live stream" or "undo that"
   Sound               "volume 30", "turn it down a bit", "mute"
   Searching           "google banana bread", "search YouTube for lofi music"
   Typing              "type hello there" writes where the cursor is. "again" does the last thing once more
@@ -55,6 +58,9 @@ If something can mean different things, it asks first: which launcher, which mus
 say it, like "the second one", "you pick" or "never mind". What you pick for a kind of program is remembered.
 Change it with "use CurseForge for Minecraft" or "ask me again about music", or in Settings, Memory. How much it asks is there too.
 "What can you do" shows what you can say.
+A name it does not know, like "lce"? It asks what that is and remembers it. "Close Discord but keep it in the tray, remember that for every
+time I say close Discord" works too.
+Before it says that a longer task is done, it checks every part of it. If something is missing, it goes on or tells you.
 
 SHORTCUTS OF YOUR OWN
 "browser, make a shortcut called gaming mode that opens Steam and Discord and sets the volume to 40". From then on "browser, gaming

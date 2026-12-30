@@ -11,7 +11,7 @@ import limits
 import questions
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0 beta 7"
+VERSION = "1.0.0 beta 8"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "converse": False, "questions": 1, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
@@ -337,6 +337,13 @@ class App:
         self.learned.heard(command)
         if self.small_talk(command):
             return
+        keep = instant.to_keep(command)         # "close Discord to the tray. remember that for every time I say close Discord"
+        if keep:
+            command, name = keep
+            if name and instant.clean(name) != instant.clean(command):
+                self.show("aside", self.make_shortcut(name, command))
+            elif not name:
+                self.show("aside", "Okay, I'll remember that." if self.learned.tell(command) else "I can't keep that, it looks like something secret.")
         said = " ".join(plain(command))
         own = self.own_shortcut(command)
         if own:
@@ -478,6 +485,16 @@ class App:
     def clear_up(self, task):
         """Asks first if the request can mean different things. Returns the clear request, or None if the user dropped it."""
         self.hands.hints = []
+        if instant.read(task) == [("close it", "")] and self.cfg["questions"] and not self.cfg["yolo"]:
+            titles = self.hands.quick(lambda pc: None if self.hands.subject(pc) else [x["title"] for x in pc.windows() if not x["closed"]])
+            if titles:                          # better one question than closing the wrong thing
+                said = self.ask(questions.Ask("What should I close?", titles[:5] + ["Nothing"]))
+                hit = questions.match(said, titles[:5]) if said and said != "Nothing" else None
+                if not hit:
+                    if said:
+                        self.show("note", "Okay, everything stays open.")
+                    return None
+                return f"close the window \"{hit}\""
         menu = self.menu() or self.hands.quick(lambda pc: list(getattr(pc, "menu", [])))
         if not menu and any(g["trigger"].search(task) for g in questions.GROUPS):       # it is still looking what is installed
             end = time.time() + 5
@@ -485,7 +502,7 @@ class App:
                 time.sleep(0.1)
                 menu = self.menu()
         new, hints = questions.ask_all(task, menu, self.picks, (lambda q: questions.YOU_PICK) if self.cfg["yolo"] else self.ask,
-                                       lambda name: self.hands.quick(lambda pc: [x["title"] for x in pc.open_window(name)]), self.cfg["questions"],
+                                       lambda name: self.hands.quick(lambda pc: [x["title"] for x in (pc.open_window(name) if name else pc.windows())]), self.cfg["questions"],
                                        lambda t: self.show("log", t), self.asked_before)
         self.asked_before = task
         if new is None:
@@ -654,7 +671,7 @@ class App:
             if x:
                 x.talk, x.last_result, x.before = None, None, []
         if self.hands:
-            self.hands.meanwhile, self.hands.last_open = [], None
+            self.hands.meanwhile, self.hands.touched = [], []
         self.last_used = ("web", 0.0)
 
     def open_browser(self):

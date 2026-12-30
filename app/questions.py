@@ -1,6 +1,7 @@
 """Short questions before it starts, when a request can mean different things: which launcher, which music app, what the poem is about.
 Decided here in plain code, so it takes no time. What the user picks for a kind of program is remembered, so it asks that only once."""
 import difflib, json, re
+from pathlib import Path
 
 import instant
 import limits
@@ -297,6 +298,33 @@ def not_these(text, menu):
     return (text[:m.start()], hit) if hit else (text, [])
 
 
+PARTS = re.compile(r"\b(?:device manager|disk management|registry(?: editor)?|control panel|task manager|services|event viewer|camera|calculator|clock|snipping tool|run dialog|start menu|taskbar|action center|"
+                   r"group policy|system information|resource monitor|this pc|recycle bin|explorer|bios|store|sound mixer|volume mixer)\b")
+
+
+def meant_by(said, menu):
+    """The programs behind an answer like "i meant minecraft lce" or "it's just minecraft in the start menu"."""
+    t = re.sub(r"^(?:(?:no|well|um|uh|oh|ah|i|you|it'?s|its|it is|that'?s|meant?|mean|just|only|called|named|really|a|an|the|my|program|app|game|thing)\b\s*)+", "", instant.clean(said))
+    t = re.sub(r"\s*(?:(?:in|on|from) (?:the |my )?start menu|(?:the )?(?:program|app|game))$", "", t).strip()
+    hit = programs.exact(t, menu) if t else None
+    return ([hit[0]], t) if hit else (related(t, menu) if t else [], t)
+
+
+def not_there(name, menu, windows):
+    """Nothing here is called that and nothing sounds like it."""
+    if PARTS.search(name) or len(name.split()) > 3 or not re.search(r"[a-z]{2}", name):
+        return False
+    try:
+        home = Path.home()
+        for base in (home / "Desktop", home, home / "Documents", home / "Downloads"):
+            if any(x.name.lower() == name or x.stem.lower() == name for x in base.iterdir()):
+                return False
+    except OSError:
+        pass
+    words = programs.plain(name).split()
+    return not any(all(x in t.lower() for x in words) for t in (windows("") if windows else []))
+
+
 def find(task, menu, picks, windows=None, much=1, last=""):
     """The questions for this request: [{key, ask, options, use}]. key: remembered under this name, or ''. use(answer) gives (request, hint)."""
     task, without = not_these(task, menu)
@@ -317,9 +345,9 @@ def find(task, menu, picks, windows=None, much=1, last=""):
         options = related(before[1], menu)
         if options:
             return [which(before[1], options, "Which one is it?")]
-    m = re.fullmatch(r"(?:no |nope )*(?:it'?s|its|it is) (?:called|named) (.{2,40})", t)
+    m = re.fullmatch(r"(?:no |nope )*(?:it'?s|its|it is) (?:(?:just|only|really|called|named) )+(.{2,40}?)(?: (?:in|on|from) the start menu)?|(?:i mean|i meant)(?: the)? (.{2,40}?)(?: (?:in|on|from) the start menu)?", t)
     if m and before:
-        hit = programs.exact(m[1], menu)
+        hit = programs.exact(m[1] or m[2], menu)
         if hit:
             return [{"key": f"open {programs.plain(before[1])}", "ask": None, "options": (), "tell": True, "use": lambda a, n=hit[0]: (f"open \"{n}\"", "")}]
     # a name that nothing here has, like "legacy minecraft": the user knows what it is
@@ -332,6 +360,11 @@ def find(task, menu, picks, windows=None, much=1, last=""):
             options = related(m[1], menu, without)
             if options:
                 return [which(m[1], options, f"I don't know \"{m[1]}\". Is it one of these?")]
+            if menu and re.match(r"(?:open|start|launch|run)\b", t) and not_there(m[1], menu, windows):
+                name = m[1]
+                return [{"key": "", "ask": f"I can't find a program called \"{name}\". What is it?", "options": ["It's a website", "Search the web for it"], "free": name,
+                         "use": lambda a: (f"open the website {name}", "") if a == "It's a website" else (f"search the web for {name}", "") if a.startswith("Search") else
+                         (f"open {name}", f"Asked what \"{name}\" is, the user said: {a[:200]}")}]
     if len(t) > 400 or re.match(r"(?:click|press|type|scroll|select|hover|copy|paste|drag|hit|tap|read|what|who|why|how|when|where|is|are|does|did)\b", t):
         return out
     for g in GROUPS:
@@ -417,6 +450,18 @@ def ask_all(task, menu, picks, ask, windows=None, much=1, log=print, last=""):
                 task, hint = q["use"]("")
                 hints += [hint] if said != YOU_PICK else []
                 continue
+            if q.get("free") and said not in options:       # they said what it is, so look for that
+                found, name = meant_by(said, menu)
+                if len(found) > 1:
+                    again = ask(Ask("Which of these is it?", found + [NONE]))
+                    if again is None:
+                        return None, ""
+                    found = [x for x in [match(again, found)] if x]
+                if found:
+                    picks.set(f"open {programs.plain(q['free'])}", found[0], [])
+                    task = f"open \"{found[0]}\""
+                    hints.append("!" + found[0])
+                    continue
             answer = match(said, options) if options else None
             if not answer and DROP.fullmatch(t):
                 return None, "Okay, never mind."

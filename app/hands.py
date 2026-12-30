@@ -9,10 +9,20 @@ import screens
 from talk import Talk, grammar, parse
 
 ACTS = {"open": "t", "start_menu": "t", "search": "t", "click": "n", "double_click": "n", "right_click": "n", "click_at": "t", "type": "nt", "type_enter": "nt", "key": "t",
-        "scroll_down": "n?", "scroll_up": "n?", "scroll_to": "t", "tab": "t", "close_tab": "t?", "video": "t", "window": "w", "close": "w?", "maximize": "w?", "minimize": "w?", "popup": "", "move": "t",
+        "scroll_down": "n?", "scroll_up": "n?", "scroll_to": "t", "tab": "t", "close_tab": "t?", "video": "t", "window": "w", "close": "w?", "maximize": "w?", "minimize": "w?", "popup": "", "move": "t", "move_tab": "t", "drag": "t", "remember": "t",
         "screen": "s", "look": "", "screenshot": "", "find": "t", "delete": "t", "run": "t", "terminal": "t", "volume": "t", "web": "t", "wait": "d?", "ask": "t", "done": "t"}
-CHECK = {"type": "object", "additionalProperties": False, "required": ["missing", "finished"],
-         "properties": {"missing": {"type": "string"}, "finished": {"type": "boolean"}}}
+CHECK = {"type": "object", "additionalProperties": False, "required": ["parts"], "properties": {"parts": {"type": "array", "minItems": 1, "maxItems": 6, "items": {
+    "type": "object", "additionalProperties": False, "required": ["asked", "proof", "ok"],
+    "properties": {"asked": {"type": "string", "maxLength": 90}, "proof": {"type": "string", "maxLength": 140}, "ok": {"type": "boolean"}}}}}}
+CHECK_IT = """Check it before the user hears it. Your answer would be: "{text}"
+The task was: {task}
+What really happened:
+{facts}
+How it looks now:
+{now}
+Write each thing the user asked for as one part, at most 6. proof is what you see above that shows it, or what is missing. ok is true only if that proves it.
+Be strict about the goal: the start page of a site is not the video, song or page they wanted. A search is not the thing itself. A window that opened with another name is the wrong one.
+How it was done does not matter, only the result. Complaints and explanations in the task are not parts. Answer only with JSON."""
 RULES = """You control a Windows PC for its user. You get the window as text, sometimes with a picture. Red numbers on the picture match
 the [numbers] in the text. After your actions you get only what changed.
 
@@ -41,6 +51,9 @@ with Stop-Process unless they hang or the user says so, because unsaved work is 
 popup: close the message, tour or small window that is in the way. Always try this first for that.
 maximize N, minimize N: a window, or alone for the one you work in
 move X: put the window you work in on another screen, like move left, move right, move main or move other. move 3 left does it for window 3
+move_tab X: put only the browser tab in front on another screen, in its own window: move_tab left. For another tab write its name behind: move_tab left YouTube
+drag N to X: hold thing N with the mouse and drag it to thing X, to a place on the picture like 500,300 or to a screen like left. For sliders, files and lists
+remember X: keep a short fact or wish of the user forever. Only this remembers, never write notes or memories into files
 screen N: look at a whole screen, 1 is the main screen
 look: get a picture of the window, when the text is not enough
 find X: search files and folders by name
@@ -83,7 +96,9 @@ Rules:
 - "On the left monitor" says which window is meant, or where it should be. Each window says on which screen it is. If the right one is there already, work in it with
   window N. To put one somewhere else use move. Never use keys, clicks or commands to move windows.
 - To open a website in a certain browser window, first window N, then open.
-- "It" can be the video they are watching: "unmute it" is video unmute.
+- "It" and "that" mean what you worked with last, unless the user names something else. "It" can also be the video they are watching: "unmute it" is video unmute.
+- If they say you did something wrong, first put that right, then do what they wanted.
+- What was closed lately can be opened again with its address, that is listed. Do not search for it.
 - Games: open NAME starts an installed game at once, also one from Steam. Do not look for it in the Steam window. If it is not found, it is not on Steam, so try
   find NAME, then its own launcher. A game has no numbers, so use look and click_at there, and look after every click.
 - If scrolling three times did not show it, it is not there. Use a search box, scroll_to or another way.
@@ -105,7 +120,9 @@ WEB = "web X: do a whole job on websites, X says what. Always use this for thing
 ABOUT = re.compile(r"\b(bookmarks?|icons?|video|play|see|look(ing)?|showing|picture|image|photo|colou?r|this|here)\b", re.I)      # worth a picture right away
 QUIET = {"ctrl+a", "ctrl+c", "ctrl+s", "ctrl+x", "ctrl+insert", "home", "end", "ctrl+home", "ctrl+end", "tab"}      # often change nothing you can see
 SIMPLE = {"delete", "terminal", "open", "close", "start_menu", "search", "click", "double_click", "key", "type", "type_enter", "window", "scroll_down", "scroll_up", "screenshot",
-          "volume", "wait", "tab", "close_tab", "video", "scroll_to", "maximize", "minimize", "run", "popup", "move"}
+          "volume", "wait", "tab", "close_tab", "video", "scroll_to", "maximize", "minimize", "run", "popup", "move", "move_tab", "remember"}
+SURE = {"open", "start_menu", "close", "close_tab", "move", "move_tab", "volume", "maximize", "minimize", "tab", "video", "screenshot", "terminal", "delete", "remember", "popup"}       # these check themselves if it worked
+IT = re.compile(r"\b(it|that|them|this)\b(?! (?:tab|window|page|site|website|video|folder|file|button|link|picture|text)\b)", re.I)
 PAUSE = re.compile(r"\b(wait|seconds?|minutes?|pause for|timer|in a (bit|moment)|until)\b", re.I)       # the user wants a pause. Else nobody waits, it only costs time
 SCREEN = re.compile(r"\b(screens?|monitors?|desktop)\b", re.I)
 ONCE = {"open", "start_menu", "terminal", "run", "find", "search", "volume", "screenshot", "web", "video", "tab"}        # once is enough, if it worked
@@ -162,7 +179,8 @@ class Hands:
         self.web_open = None                    # opens an address in the browser that belongs to the app, if there is one
         self.history = []                       # how to take the last tasks back
         self.hints = []                         # what the user already answered about the next task
-        self.last_open, self.half, self.meanwhile, self.spoken = None, "", [], False
+        self.touched, self.closed_it = [], False        # the windows it worked with, the last one at the end
+        self.half, self.meanwhile, self.spoken = "", [], False
         self.running, self.talk, self.last_result = True, None, None
         self.thread, self.owner, self.jobs, self.calls, self.menu = None, None, None, queue.Queue(), []
         if own_thread:
@@ -269,7 +287,10 @@ class Hands:
             pc.undos = []
             pc.use_browser(self.which_browser(task))
             t0 = time.time()
+            pc.target = None
             said = instant.run(self, pc, steps)
+            if said:
+                self.touch(pc)
             self.log(f"hands: at once, {steps}: {said or 'not clear, so the AI does it'} ({time.time() - t0:.1f} s)")
             return said
         self.unseen(True)
@@ -329,19 +350,58 @@ class Hands:
         return (text[:1].upper() + text[1:] + "." if text else None), None
 
     def opened(self, plan, pc):
-        """Remembers what was opened last, for "close it"."""
-        self.last_open = (plan[0], pc.target, time.time())
+        """Something was opened, so "it" means that now."""
+        self.touch(pc)
+
+    def touch(self, pc):
+        """After every task: what it worked with is what "it" means from now on."""
+        try:
+            h = pc.target
+            if not h:
+                self.closed_it = True
+                return
+            x = pc.info(h)
+            if x["closed"]:
+                return
+            tab = re.sub(r"\s[-\u2014]\s[^-\u2014]*$", "", x["title"]) if x["app"] in knows.BROWSER else ""
+            self.touched = [q for q in self.touched if q["hwnd"] != h][-7:] + [{"hwnd": h, "title": x["title"], "app": x["app"], "tab": tab, "at": time.time()}]
+            self.closed_it = False
+        except Exception as e:                  # only a memory aid
+            self.log(f"hands: touch: {e!r}"[:200])
+
+    def subject(self, pc):
+        """The window that "it" means, or None if that is not clear."""
+        x = self.touched[-1] if self.touched and not self.closed_it else None
+        return x if x and time.time() - x["at"] < 1800 and any(q["hwnd"] == x["hwnd"] and not q["closed"] for q in pc.windows()) else None
+
+    def that(self, pc):
+        """Goes to what "it" means, or to the window in front."""
+        x = self.subject(pc)
+        if x:
+            pc.target = x["hwnd"]
+        else:
+            pc.use_front()
+
+    def lately(self, pc):
+        """For the AI: what "it" is, and what was closed."""
+        out, x = "", self.subject(pc)
+        if x:
+            out += f"\nWhat you worked with last, so \"it\" or \"that\" means this: \"{x['title']}\" ({x['app']})."
+        shut = [q for q in getattr(pc, "shut", []) if time.time() - q[3] < 3600][-4:]
+        if shut:
+            out += "\nClosed lately: " + "; ".join(f"{k} \"{t[:60]}\"" + (f", address {p[:160]}" if k == "tab" and p else "") for k, t, p, _ in shut) + "."
+        return out
 
     def close_last(self, pc):
-        """"Close it": what was just opened, or the window that is in front."""
-        kind, hwnd, at = self.last_open or ("", None, 0)
-        here = {x["hwnd"] for x in pc.windows()}
-        self.last_open = None
-        if kind and hwnd in here and time.time() - at < 900:
-            pc.target = hwnd
-            return pc.close_tab() if kind == "url" else pc.close_window(hwnd)
-        pc.use_front()
-        return pc.close_window(pc.target) if pc.target else None
+        """"Close it": what it worked with last. Never just whatever is in front, that could be something important."""
+        x = self.subject(pc)
+        if not x:
+            return None
+        pc.target = x["hwnd"]
+        if not x["tab"]:
+            return pc.close_window(x["hwnd"])
+        now = re.sub(r"\s[-\u2014]\s[^-\u2014]*$", "", pc.info(x["hwnd"])["title"])
+        return pc.close_tab() if now == x["tab"] else pc.close_tab(x["tab"][:50])      # the user may have gone to another tab
 
     def do_task(self, task):
         t0, result, self.count = time.time(), None, 0
@@ -360,6 +420,8 @@ class Hands:
         self.log(f"hands: {'stopped' if result is None else 'finished'} after {took:.0f} s, {self.count} looks, {took / max(1, self.count):.1f} s per look: {result}")
         self.cursor.mode("")
         self.last_result = result
+        if self.pc:
+            self.touch(self.pc)
         # what the AI did itself, like clicks and commands that changed something
         self.keep_undo(task, [x for x in getattr(self, "trace", []) if re.match(r"click|double|right|key|type_enter|run|terminal|web|video", x)
                               and not (x.startswith(("run", "terminal")) and limits.harmless(re.sub(r'^\w+ "|"$', "", x)))])
@@ -522,7 +584,7 @@ class Hands:
         meanwhile, self.meanwhile, half, self.half = self.meanwhile, [], self.half, ""
         intro = ("Done since then, without you:\n" + "\n".join(f"- {x}" for x in meanwhile) + "\n" if meanwhile else "") + knows.tips(task) + known + \
             f"\nThe user's task{' (spoken)' if self.spoken else ''}: {task}" + (f"\n{half}" if half else "")
-        intro += "".join(f"\n{x}" for x in self.hints)
+        intro += "".join(f"\n{x}" for x in self.hints) + self.lately(pc)
         said, self.hints, self.asked = rules(self.web, self.cfg.get("questions", 1)), [], 0
         if not (self.talk and self.talk.rules == said and self.talk.next(intro, self.last_result)):
             self.talk = Talk(said, (f"Earlier tasks, already finished:\n{old}\n" if old else "") + (f"About the user:\n{about}\n" if about else "") + intro,
@@ -530,9 +592,14 @@ class Hands:
         pc.target = None
         pc.use_browser(self.which_browser(task))
         pc.literal = bool(re.search(r"start menu|shortcut|\"[^\"]+\"|\bnot (?:the |in |with |from )?[a-z]|exactly|called|named", task, re.I))
+        named = False
         self.want_picture = bool(ABOUT.search(task) or SCREEN.search(task))
         if not FRESH.search(task) and not SCREEN.search(task):      # most likely it is about a window that is open
-            pc.use_front(knows.BROWSER if knows.IN_BROWSER.search(task) else (), task)
+            named = pc.use_front(knows.BROWSER if knows.IN_BROWSER.search(task) else (), task)
+        x = self.subject(pc) if IT.search(task) and not named else None
+        if x:                                   # "move it": what it worked with last, not what happens to be in front
+            pc.target = x["hwnd"]
+        self.facts, self.stale, self.moving, self.true_already, self.recent = [], 0, False, [], collections.deque(maxlen=9)
         where = screens.named(task)
         pc.name_screens = bool(where or SCREEN.search(task))
         if where and hasattr(pc, "on_screen"):  # "on the left monitor": start with what is there
@@ -582,6 +649,7 @@ class Hands:
     def note(self, text):
         self.check()
         self.talk.note(text)
+        self.facts = (self.facts + [text[:200]])[-16:]
         self.log(f"hands:    {text[:260]}")
 
     def step(self, task):
@@ -650,13 +718,28 @@ class Hands:
         self.talk.answered("\n".join(raw.strip().splitlines()[:max(1, self.plan["lines"])]) if self.plan["end"] else raw)
         self.log(f"hands: {self.count}. {self.now} | {' ; '.join(self.plan['did'] + self.plan['skipped'])[:300]}{' ; done' if self.plan['done'] is not None else ''} "
                  f"({t1 - t0:.1f} s look, {time.time() - t1:.1f} s think and do)")
+        self.stale = 0 if self.moving else self.stale + 1
+        self.moving = False
         if self.plan["done"] is not None:
             return self.finish(task, self.plan["done"])
+        if len(self.true_already) > 1:          # it only does again what is already so
+            return self.finish(task, self.true_already[-1][:1].upper() + self.true_already[-1][1:] + ".")
+        if self.stale >= 6:
+            return self.give_up()
         if not self.plan["did"]:                # it only wants to do again what already worked
             self.smooth = False
             self.refused += 1
             self.note(f"REFUSED {self.plan['skipped'][0][:160]}: you already did exactly this and it worked. If the task is fulfilled, write done now")
         return None
+
+    def give_up(self):
+        """Stops in a good way when nothing helps, before it breaks something."""
+        self.learned.failed(self.ways)
+        self.bad += 1
+        why = next((x for x in reversed(self.facts) if x.startswith(("NOT DONE", "REFUSED")) or "FAILED" in x), "")
+        why = re.sub(r"^(?:NOT DONE|REFUSED) [^:]*: ", "", why).split(". ")[0][:110]
+        now = self.now[:1].lower() + self.now[1:]
+        return f"I got stuck, so I stopped before I mess something up. I was trying to {now}." + (f" The problem: {why}." if why else "") + " Tell me another way, or do that part yourself."
 
     def one(self, line, scene, task):
         """Does one line of the answer. Returns whether to go on with the next one."""
@@ -717,7 +800,8 @@ class Hands:
             self.refused += 1
             self.note(f"REFUSED {what[:160]}: {again}")
             return False
-        if self.useless[what] >= 2 or self.tries[what] > (10 if not n or what.startswith("click button") else 4):
+        often = do in ("scroll_down", "scroll_up", "key", "wait", "look", "screen", "video", "type", "type_enter", "click_at", "ask") or what.startswith("click button")
+        if self.useless[what] >= 2 or self.tries[what] > (10 if often or AGAIN.search(self.job_text) else 4 if n else 3):
             if n:
                 self.banned.add(n)
             self.smooth = False
@@ -764,6 +848,12 @@ class Hands:
             self.smooth = False
         if do not in ("look", "wait", "ask", "screen", "find") and not result.startswith(("nothing on the", "the user said no", "the command FAILED", "started it, but")):
             self.trace.append(what)
+        if re.match(r"it is .*\balready\b|it is already", result):
+            self.true_already.append(result)
+        elif not result.startswith(("nothing", "the user said no", "the command FAILED", "clicked. This window moves")) and do not in ("look", "screen", "wait", "find"):
+            self.recent.append(what)
+            if self.recent.count(what) < 3 or often and not what.startswith("click button") or LONG.search(self.job_text) or AGAIN.search(self.job_text):
+                self.moving = True              # it gets somewhere
         if not self.smooth:
             self.useless[what] += 1
             self.last_what = ""                 # already counted
@@ -832,6 +922,21 @@ class Hands:
             if n:
                 pc.window(n)
             return True, pc.size(do)
+        if do == "remember":
+            return True, "remembered" if self.learned.tell(text) else "that looks like something secret, so it is not kept"
+        if do == "move_tab":
+            m = re.match(rf"(?:to )?(?:the )?({screens.WORDS})(?: (?:monitor|screen|display))?\s*(?:the )?(.*?)(?: tab)?$", text, re.I)
+            if not m:
+                raise ValueError("move_tab needs the screen first, like move_tab left")
+            return True, pc.move_tab(m[1], m[2])
+        if do == "drag":
+            m = re.match(r"\[?(\d+)\]?\s+(?:to |onto |on )?(.+)$", text)
+            if not m:
+                raise ValueError("drag needs the number of the thing and where to, like drag 12 to 15")
+            goal = pc.items.get(int(m[2].strip("[]"))) if m[2].strip("[]").isdigit() else None
+            if goal and not self.allowed(limits.question("click", goal, win) or ("Should I drag it into the recycle bin?" if re.search(r"recycle|trash", goal["name"], re.I) else "")):
+                return False, "the user said no. Do not try this again another way"
+            return False, pc.drag(int(m[1]), m[2])
         if do == "move":
             m = re.match(r"\[?w?(\d+)\]?\s+(\S.*)$", text)
             if m:
@@ -905,6 +1010,8 @@ class Hands:
             text = pc.unwrap(text)
             if not text:
                 raise ValueError("run needs a command")
+            if re.search(r"memor(y|ies)", text, re.I) and re.search(r"set-content|out-file|add-content|new-item", text, re.I):
+                raise ValueError("use remember X for that, not a file")
             if re.search(r"sendkeys|setwindowpos|movewindow|mouse_event|keybd_event", text, re.I):
                 raise ValueError("windows, keys and clicks do not work with a command. Use move left to put a window on another screen, key X for keys and click N for buttons")
             program = pc.just_open(text)
@@ -999,6 +1106,11 @@ class Hands:
             q = limits.question(do, it, win) if do != "right_click" else ""
         if not self.allowed(q):
             return False, "the user said no. Do not try this again another way"
+        if do == "click" and re.fullmatch(r"close(?: window)?", it["name"] or "", re.I) and pc.target:
+            x, y, a, b = it["box"]              # the X of the window itself: closed the way that always works
+            x0, y0, a0, b0 = pc.box_of(pc.target)
+            if x + a > x0 + a0 - 70 and y < y0 + 50 and a < 80:
+                return True, pc.close_window(pc.target)
         before, picture, moves = {x["hwnd"] for x in pc.windows()}, pc.tiny(), False
         if do == "click_at":
             time.sleep(0.12)
@@ -1057,6 +1169,35 @@ class Hands:
         except Exception:
             return False
 
+    def has_to_check(self, task):
+        """A single action that checks itself needs no second look. Everything else does."""
+        did = [x.split(" ", 1)[0] for x in self.trace]
+        if not did or all(x == "run" for x in did) and len(did) < 3 or PRESS.search(task) and len(did) == 1:
+            return self.strict and bool(did)
+        single = not re.search(r"\b(and|then|after|until|but|also|with)\b|[,;]|[.!?]\s+\S", task.strip(), re.I)
+        return self.strict or not (single and len(did) == 1 and did[0] in SURE)
+
+    def verify(self, task, text):
+        """'' if the goal is really reached, else what is missing."""
+        self.cursor.mode("think")
+        pc = self.pc
+        scene = pc.look(False)
+        if scene["items"] < 8 and scene["win"]:
+            scene = pc.look(True)
+        now = (scene["head"] + "\n".join(scene["lines"]))[:3200]
+        ask = CHECK_IT.format(text=text[:300], task=task[:700], facts="\n".join(f"- {x}" for x in self.facts[-14:]), now=now)
+        content = [{"type": "image_url", "image_url": {"url": scene["photo"]}}, {"type": "text", "text": ask}] if scene["photo"] else ask
+        # without the long talk before it: only what is needed to judge it
+        answer = self.model([{"role": "system", "content": "You check if a job on a Windows PC is really finished. You are fair, but strict."}, {"role": "user", "content": content}], CHECK)
+        self.check()
+        try:
+            open_ = [x for x in dig(answer).get("parts", []) if isinstance(x, dict) and x.get("ok") is False]
+        except (ValueError, AttributeError):
+            return ""
+        wrong = "; ".join(f"{str(x.get('asked'))[:90]} ({str(x.get('proof'))[:110]})" for x in open_[:3])
+        self.log(f"hands: checked: {wrong or 'everything is there'}")
+        return wrong
+
     def finish(self, task, text):
         """Small models give up early, so the claim is checked once for longer tasks."""
         if self.count == 1 and not self.trace and not self.rejected and DO_IT.search(task) and not re.search(r"\b(can.?t|cannot|could ?n.?t|not|no)\b", text, re.I):
@@ -1082,20 +1223,17 @@ class Hands:
                 self.want_picture = True
                 self.note("no new file arrived in the Downloads folder, so nothing was downloaded yet. Look at the page or window, there may be a Save window, or you clicked something else")
                 return None
-        if (self.count > 8 or self.count > 5 and self.bad or self.strict) and not self.rejected and self.trace:
-            self.cursor.mode("think")
-            answer = self.model(self.talk.all({"role": "user", "content":
-                                "Now check that and be strict. Is the user's whole task finished, or honestly impossible to finish? "
-                                'Answer only with JSON: {"missing": "what is still not done, or empty", "finished": true or false}'}), CHECK)
-            self.check()
-            try:
-                d = dig(answer)
-                if d.get("finished") is False and str(d.get("missing") or "").strip():
-                    self.rejected += 1
-                    self.note(f"you said done too early. Still missing: {str(d['missing'])[:250]}")
+        if not failed and self.has_to_check(task):
+            wrong = self.verify(task, text)
+            if wrong:
+                self.rejected += 1
+                self.bad += 1
+                self.want_picture = True
+                if self.rejected < 3:
+                    self.note(f"not finished yet, this is missing: {wrong}. Do that now. If it is really not possible, say so with done")
                     return None
-            except (ValueError, AttributeError):
-                pass
+                self.learned.failed(self.ways)
+                return f"I'm not sure that it worked. What I could not see: {wrong[:200]}"
         if failed:
             self.learned.failed(self.ways)
         elif self.trace and self.count <= 8 and not self.bad and self.learned.way(task, self.trace):

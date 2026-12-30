@@ -5,7 +5,7 @@ import json, re, threading, time
 import limits
 
 VAGUE = re.compile(r"^\W*(no|nope|not|again|wrong)\b|^\W*(?:\w+ ){1,2}(it|that|this|them|one)\W*$", re.I)
-FOLLOW = re.compile(r"^\W*you\b|\b(keep going|go on|continue|try again|(did ?n.?t|not|have ?n.?t) (\w+ ){0,3}yet|other (\w+ ){0,2}(window|screen|monitor)|(separate|seperate|different) (item|one|thing|program)|from the start menu|still (not|has ?n.?t|did ?n.?t)|instead|this time)\b", re.I)      # only makes sense after the task before
+FOLLOW = re.compile(r"^\W*(?:you|stop|now|ok(?:ay)?|good|thanks|i|but|so)\b|\b(this|that) (tab|window|one)\b|\b(just|only) (this|that|the)\b|\bremember\b|\bmemor(y|ies)\b|\b(keep going|go on|continue|try again|(did ?n.?t|not|have ?n.?t) (\w+ ){0,3}yet|other (\w+ ){0,2}(window|screen|monitor)|(separate|seperate|different) (item|one|thing|program)|from the start menu|still (not|has ?n.?t|did ?n.?t)|instead|this time)\b", re.I)      # only makes sense after the task before
 SHAKY = re.compile(r"^(window|close|screen|maximize|minimize)( w?\d+)$|^click_at\b|\[\d+\]|^\w+ \d+$")       # numbers and places are different every time
 STOP = set("""a about after again all also an and any are as at be because been but by can could did do does for from get go got had has have he
 her here him his how i if in into is it its just know let like me more my no not now of on one or our out really she should so some tell than that
@@ -38,6 +38,7 @@ class Learned:
             old = json.loads(path.read_text(encoding="utf-8"))
             self.d.update({k: old[k] for k in self.d if isinstance(old.get(k), type(self.d[k]))})
             self.d["ways"] = [x for x in self.d["ways"] if 1 < len(x["steps"]) <= 10 and self.lasting(x["task"], x["steps"])]
+            self.d["lessons"] = [x for x in self.d["lessons"] if not re.search(r"but (?:key|click menu item \"System\"|click_at)", x["text"])]      # keys and window menus are no lasting lesson
             self.d["facts"] = [f for f in self.d["facts"] if not PASSING.search(f["text"])]
         except FileNotFoundError:
             pass
@@ -47,7 +48,7 @@ class Learned:
     @staticmethod
     def lasting(task, steps):
         """Would these steps still be right next week? "Close it" or "window 3" mean something else every time."""
-        return bool(content_words(task)) and not VAGUE.search(task) and not FOLLOW.search(task) and not any(SHAKY.search(s) for s in steps)
+        return bool(content_words(task)) and len(task) <= 90 and not VAGUE.search(task) and not FOLLOW.search(task) and not any(SHAKY.search(s) for s in steps)
 
     def tell(self, text):
         """Something the user wants it to remember. It is always known from then on."""

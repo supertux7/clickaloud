@@ -86,6 +86,7 @@ class PC:
         self.name_screens = False               # the task is about a certain screen
         self.literal = False                    # the user means the name exactly as he says it
         self.browser = ""                       # the one the user wants for this task
+        self.shut = []                          # what was closed lately: (kind, title, address or path, when)
         self.undos = []                         # [(what it did, how to take it back)] of the task that is running
         self.shells = {}                        # the terminals it opened: kind -> (process, window)
 
@@ -291,6 +292,7 @@ class PC:
                                                             {q for q in re.findall(r"[a-z0-9]{4,}", x["title"].lower())} & said)), None) if said else None
         x = named or next((x for x in ws if x["app"] in best and not x["closed"]), None) or next(iter(ws), None)
         self.target = x["hwnd"] if x and not x["closed"] and not w.user32.IsIconic(x["hwnd"]) else None
+        return bool(named)
 
     def nodes(self, hwnd):
         if not self.uia or w.user32.IsHungAppWindow(hwnd):
@@ -740,6 +742,7 @@ class PC:
         while time.time() < end and not self.stopped():
             if not w.user32.IsWindow(h) or not w.user32.IsWindowVisible(h) or w.cloaked(h):
                 self.target = None if self.target == h else self.target
+                self.note_shut("window", info["title"], folder if folder and os.path.isdir(folder) else path)
                 if folder or path:              # what was not saved in there does not come back
                     self.can_undo(f"opened {info['app'] or 'it'} again", lambda: os.startfile(folder if os.path.isdir(folder) else path))
                 return f"closed \"{info['title'][:60]}\""
@@ -1049,8 +1052,14 @@ class PC:
             if not self.in_browser():
                 raise Refused("there is no browser window")
             title = re.sub(r"\s[-\u2014]\s[^-\u2014]*$", "", w.text_of(self.target))
-            h = self.target
+            h, whole, url, many = self.target, w.text_of(self.target), self.address(), len(self.tabs())
             self.key("ctrl+w")
+            end = time.time() + 1.5
+            while time.time() < end and w.user32.IsWindow(h) and w.user32.IsWindowVisible(h) and w.text_of(h) == whole:
+                time.sleep(0.06)
+            if w.user32.IsWindow(h) and w.user32.IsWindowVisible(h) and w.text_of(h) == whole and many and len(self.tabs()) >= many:      # two tabs can have the same name
+                raise Refused("the tab is still there, maybe the page asks if you really want to leave")
+            self.note_shut("tab", title, url)
             self.can_undo("the tab is back", lambda: self.shortcut_in(h, "ctrl+shift+t"))
             return f"closed the tab \"{tidy(title, 60)}\""
         gone = []
@@ -1132,7 +1141,19 @@ class PC:
         if what == "pause" and play and not pause:
             return "it is already paused"
         if what in ("play", "pause") and (play or pause):
-            self.press_part(play if what == "play" else pause)
+            want, part = ("pause", play) if what == "play" else ("play|replay", pause)
+            for go in range(2):
+                self.press_part(part) if not go else self.real_click(part[3][0] + part[3][2] / 2, part[3][1] + part[3][3] / 2)
+                end = time.time() + 1.6
+                while time.time() < end:        # the button turns into the other one when it worked
+                    if any(x[1] in (50000, 50031) and re.match(rf"({want})( video)?( \(k\)|$| keyboard)", x[2], re.I) for x in self.parts()[0]):
+                        break
+                    time.sleep(0.12)
+                else:
+                    continue
+                break
+            else:
+                raise Refused(f"the {what} button was pressed, but the video did not react")
             return "the video plays" if what == "play" else "the video is paused"
         if what in ("mute", "unmute", "skip", "next") or what.startswith("full"):
             b = button({"mute": r"mute\b", "unmute": r"unmute\b", "skip": r"skip( ads?| video)?\W*$", "next": r"next( video)?( \(|$)"}.get(what, r"(enter )?full ?screen"))
@@ -1168,8 +1189,129 @@ class PC:
         time.sleep(0.25)
         return {"maximize": "the window is maximized", "minimize": "the window is minimized", "restore": "the window has its normal size"}[how]
 
+    @staticmethod
+    def box_of(h):
+        return w.rect_of(h)
+
     def screen_now(self, h=None):
         return screens.of(w.rect_of(h or self.target), w.screens()) if h or self.target else 0
+
+    def address(self):
+        """The address of the page in front, or ''."""
+        try:
+            for e in self.nodes(self.target):
+                if e.GetCachedPropertyValue(KIND) in (EDIT, 50003) and re.search(r"address|url|search with|adresse", str(e.GetCachedPropertyValue(NAME) or ""), re.I):
+                    v = str(e.GetCachedPropertyValue(VALUE) or "").strip()
+                    if re.match(r"(https?://)?[\w-]+(\.[\w-]+)+(:\d+)?([/?#]\S*)?$", v) and not limits.MONEY.search(v):
+                        return v if v.startswith("http") else "https://" + v
+        except Exception:
+            pass
+        return ""
+
+    def note_shut(self, kind, title, place):
+        self.shut = (self.shut + [(kind, title, place, time.time())])[-8:]
+
+    def bring_back(self, name=""):
+        """Opens something again that was closed lately."""
+        lately = [x for x in self.shut if time.time() - x[3] < 7200]
+        name = " ".join(x for x in re.findall(r"[\w'-]+", name) if x.lower() not in ("the", "my", "live", "stream", "video", "page", "tab", "window", "program", "game", "website", "youtube", "site"))
+        hit = lately[-1:] if not name else [x for x in reversed(lately) if self.meant(name, [(None, 0, x[1], None, False)])][:1]
+        if not hit or not hit[0][2]:
+            raise Refused("that was not closed lately")
+        kind, title, place, _ = hit[0]
+        self.shut.remove(hit[0])
+        self.open(("url", place, "") if kind == "tab" else ("path", place, ""))
+        return f"\"{title[:60]}\" is open again"
+
+    def drag(self, n, to):
+        """Drags the thing with this number to another one, to a place on the picture, or to another screen."""
+        it = self.item(n)
+        x, y, a, b = self.box(it)
+        x, y = x + min(a / 2, 90), y + b / 2
+        m = re.match(r"\[?(\d+)\]?$", to.strip())
+        if m and int(m[1]) in self.items:
+            q, r, c, d = self.box(self.items[int(m[1])])
+            x2, y2 = q + c / 2, r + d / 2
+        elif re.match(r"\D*\d+\D+\d+", to):
+            x2, y2, _ = self.point(to)
+        else:
+            all_ = w.screens()
+            i = screens.pick(to, all_, self.screen_now())
+            if i is None:
+                raise Refused("drag needs where to: the number of a thing, a place like 500,300 or a screen like left")
+            x2, y2 = all_[i]["left"] + all_[i]["width"] / 2, all_[i]["top"] + all_[i]["height"] * 0.4
+        before = self.tiny()
+        self.cursor.glide(x, y)
+        with w.borrow(self.target, stopped=self.stopped):
+            w.drag(x, y, x2, y2, self.stopped)
+        self.settle(0.2)
+        return "dragged it" if self.differs(before, self.tiny()) else "nothing on the screen changed"
+
+    def move_tab(self, where, name=""):
+        """Puts one tab on another screen, in a window of its own. The other tabs stay where they are."""
+        if name:
+            found = self.with_tab(name)
+            tab = next((x for x in found if x[4]), found[0])
+        else:
+            if not self.in_browser():
+                self.use_front(BROWSERS)
+            if not self.in_browser():
+                raise Refused("there is no browser window")
+            tab = next((x for x in self.tabs() if x[4]), None)
+        src, all_ = self.target, w.screens()
+        if len(all_) < 2:
+            raise Refused("there is only one screen")
+        now = self.screen_now(src)
+        to = screens.pick(where, all_, now)
+        if to is None:
+            raise Refused(f"there is no such screen. There are: {', '.join(screens.names(all_))}")
+        called, many = screens.names(all_)[to], self.tabs()
+        if len(many) == 1:                      # it is alone already, so the window goes
+            return self.move(where, src)
+        if tab and tab[0] is not None and not tab[4]:
+            self.go_tab(tab[2])
+            tab = next((x for x in self.tabs() if x[4]), tab)
+        title, big, url = re.sub(r"\s[-\u2014]\s[^-\u2014]*$", "", w.text_of(src)), bool(w.user32.IsZoomed(src)), self.address()
+        before, new = {x["hwnd"] for x in self.windows()}, None
+
+        def fresh(seconds):
+            end = time.time() + seconds
+            while time.time() < end and not self.stopped():
+                hit = next((x["hwnd"] for x in self.windows() if x["hwnd"] not in before and x["app"] in BROWSERS), None)
+                if hit:
+                    return hit
+                time.sleep(0.1)
+            return None
+        if tab and tab[0] is not None:          # like a person: hold the tab and drag it over there
+            x, y, a, b = tab[3]
+            s = all_[to]
+            self.cursor.glide(x + min(a / 2, 90), y + b / 2)
+            try:
+                with w.borrow(src, keep=True, stopped=self.stopped):
+                    w.drag(x + min(a / 2, 90), y + b / 2, s["left"] + s["width"] * 0.4, s["top"] + s["height"] * 0.35, self.stopped)
+                new = fresh(2.5)
+            except OSError as e:
+                self.log(f"hands: dragging the tab: {e!r}")
+        if not new and url:                     # else a new window with the same page, and the old tab gets closed
+            self.log("hands: the tab did not come off, so its page opens in a new window")
+            subprocess.Popen([w.path_of(src), "--new-window", url], creationflags=NO_WINDOW)
+            new = fresh(8)
+            if new:
+                self.target = src
+                if w.text_of(src).startswith(title[:30]):
+                    self.key("ctrl+w")
+        if not new:
+            raise Refused("the tab could not be taken out of its window")
+        time.sleep(0.4)
+        self.target = new
+        if self.screen_now(new) != to:
+            w.move_to(new, all_[to], all_[self.screen_now(new)])
+        if big and not w.user32.IsZoomed(new):
+            w.user32.ShowWindowAsync(new, 3)
+        time.sleep(0.2)
+        if self.screen_now(new) != to:
+            raise Refused("the tab has its own window now, but that did not move")
+        return f"the tab \"{title[:60]}\" is on the {called} screen now, in its own window"
 
     def move(self, where, h=None):
         """Puts a window on another screen: left, right, main, other, 2."""
@@ -1178,8 +1320,13 @@ class PC:
             raise Refused("choose a window first")
         if self.info(h)["closed"]:
             raise Refused("that window is off limits")
-        if len(all_) < 2:
-            raise Refused("there is only one screen")
+        if len(all_) < 2:                       # then left means the left half
+            half = re.search(r"\b(left|right)\b", where, re.I)
+            if not half:
+                raise Refused("there is only one screen")
+            self.target = h
+            self.key(f"win+{half[1].lower()}")
+            return f"moved it to the {half[1].lower()} half"
         now = self.screen_now(h)
         to = screens.pick(where, all_, now)
         if to is None:

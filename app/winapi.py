@@ -527,6 +527,33 @@ def click_here(x, y, button, count):
         time.sleep(0.05)
 
 
+def drag(x1, y1, x2, y2, stopped=lambda: False):
+    """Holds the left button at the first place and lets go at the second, slowly enough that programs notice it."""
+    with ghost:
+        user32.SetCursorPos(int(x1), int(y1))
+        time.sleep(0.08)
+        send(mouse(2))
+        try:
+            time.sleep(0.12)
+            for i in (6, 12, 20):               # first a little, that is how a drag starts
+                user32.SetCursorPos(int(x1 + (i if x2 >= x1 else -i)), int(y1 + i))
+                send(mouse(1))
+                time.sleep(0.04)
+            for i in range(1, 25):
+                if stopped():
+                    break
+                part = i / 24
+                user32.SetCursorPos(int(x1 + (x2 - x1) * part), int(y1 + (y2 - y1) * part))
+                send(mouse(1, 0, 1 if i % 2 else -1, 0))       # a real little move, so the program gets told
+                time.sleep(0.025)
+            user32.SetCursorPos(int(x2), int(y2))
+            send(mouse(1))
+            time.sleep(0.3)
+        finally:
+            send(mouse(4), up=True)
+        time.sleep(0.1)
+
+
 def wheel(x, y, notches, pause=0.015):
     with ghost:
         user32.SetCursorPos(int(x), int(y))

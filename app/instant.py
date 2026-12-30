@@ -33,6 +33,10 @@ SURE = {"tab close", "tab new", "tab next", "tab last", "tab again", "tab all", 
 
 def clean(text):
     t = text.lower().replace("\u2019", "'").strip()
+    # "stop and just drag it to main": while nothing is running that stop is only a way to begin
+    t = re.sub(r"^(?:(?:ok(?:ay)?|no|nope|stop|wait|hey)\b[\s,.!]*(?:and\b|just\b|now\b|then\b|so\b)?[\s,.!]*)+(?=\S+\s+\S)(?!(?:the|this|that|playing|it|my|all|what|scrolling|listening|dictat|thanks)\b)", "", t) if not t.startswith("stop the") else t
+    t = re.sub(r"\b(?:just |only |left )*(?:click|press|grab)?(?: and| on)* ?hold(?:ing)?(?: down)?(?: the)?(?: left)?(?: mouse(?: button)?| click| on(?: to)?)*(?: and| then)* (?=drag)", "", t)
+    t = re.sub(r"\s+(?:by |while |with )?(?:(?:click|press|hold|grab)\w*(?: and| on)*(?: the| it| down| tab| click| mouse| window)* )+(?:and )?drag\w*.*$", "", t)
     t = re.sub(r"[,;!?\u2026]+(?=\s|$)|\.(?=\s|$)", " ", t)
     t = re.sub(r"\s+", " ", t).strip(" \"'")
     t = POLITE.sub("", t + " ").strip()
@@ -66,9 +70,19 @@ def one(t):
     if r := m(rf"{GO} {THE}(.{{2,40}}?) tab"):
         return "tab go", r[1]
     # ---- which window or screen ----
-    if r := m(rf"(?:move|put|drag|send|throw|bring|shift) {THE}(.{{0,40}}?)(?: ?window)?(?: over| back)? (?:to|on|onto|in) (?:the |my )?({screens.SCREEN})"):
-        name = "" if r[1].strip() in ("", "it", "this", "that", "current", "this program", "that program") else r[1].strip()
-        return ("move", f"{name}\n{r[2]}") if not re.search(r"\b(?:tab|file|folder|mouse|cursor|icon|taskbar)\b", name) else None
+    if r := m(rf"(?:close|minimi[sz]e|hide|send|put) {THE}([\w .+#-]{{2,30}}?)(?: window)?(?:(?:,? but| and)?(?: still)? (?:keep|leave) (?:it )?(?:open |running |alive |on )*(?:in|on) (?:the |my )?(?:system )?tray| (?:in)?to (?:the |my )?(?:system )?tray)"):
+        return "close", r[1]
+    put, to = r"(?:move|put|drag|send|throw|bring|shift|pull)(?: (?:just|only))?", rf"(?: over| back)? (?:to|on|onto|in) (?:the |my )?({screens.SCREEN}|{screens.SIDE})"
+    if r := m(rf"{put} (?:the |this |that |my )?(.{{0,40}}? )?tab(?: only)?{to}"):
+        name = (r[1] or "").strip()
+        return "move tab", f"{'' if name in ('current', 'one', 'open') else name}\n{r[2]}"
+    if r := m(rf"{put} (?:the )?(?:whole |entire )?(?:window|one|thing) (?:on|from) (?:the )?({screens.SCREEN}|{screens.SIDE}){to}|{put} (?:the )?((?:far )?(?:left|right|main)) (?:window|one){to}"):
+        return "move", f"@{r[1] or r[3]}\n{r[2] or r[4]}"
+    if r := m(rf"{put} (it|this|that|them)(?: ?window)?{to}"):
+        return "move", f"{'~it' if 'window' not in t.split(' to ')[0] else ''}\n{r[2]}"
+    if r := m(rf"{put} {THE}(?:whole |entire )?(.{{0,40}}?)(?: ?window)?{to}"):
+        name = "" if r[1].strip() in ("", "current", "open", "program", "app") else r[1].strip()
+        return ("move", f"{name}\n{r[2]}") if not re.search(r"\b(?:tabs?|files?|folder|mouse|cursor|icons?|taskbar|slider|text|video|picture|and|then)\b", name) else None
     if r := m(rf"{OPEN} {THE}(.{{2,40}}?) (?:on|in|at) (?:the |my )?({screens.SCREEN})"):
         return "open on", f"{r[1]}\n{r[2]}"
     if r := m(rf"{OPEN} {THE}(.{{2,40}}?) (?:in|on) (?:the |my )?(other |second )?(?:(?:{BROWSER}) )?(?:browser )?window(?: (?:with|that has|which has|where) (?:the |my )?(.+?)(?: tabs?)?(?: is)?(?: open| in it| on it)?)?"):
@@ -137,6 +151,7 @@ def one(t):
     if r := m(rf"(maximi[sz]e|minimi[sz]e|restore|make)(?: {THE}(.{{2,30}}?))?(?: (?:window|browser window|full size|bigger))?"):
         name = r[2] or ""
         name = "" if name in ("window", "it", "this", "that", "program", "app") else name
+        name = "~it" if re.search(r"\b(?:it|that)\b", t) and not name else name
         if r[1] == "make" or name in ("everything", "all windows", "all"):
             return ("keys", "win+d") if r[1].startswith("minimi") else None
         return "size", ("maximize" if r[1][:2] == "ma" else "minimize" if r[1][:2] == "mi" else "restore") + " " + name
@@ -154,8 +169,15 @@ def one(t):
         return "screenshot", ""
     if m(r"(?:close|dismiss|get rid of|exit|skip|x out|hide|clear)(?: out)?(?: of)? (?:the|this|that|these|those) (?:\w+ )?(?:pop ?-?ups?|dialog(?: box)?|message|notification|banner|tour|overlay|cookie (?:banner|notice|message))(?: window)?"):
         return "popup", ""
-    if r := m(r"(?:close|exit|quit|shut)(?: out of| down)? (?:it|this|that|the window|this window|that window|this program|that program|this app|that app)"):
+    if m(r"(?:close|exit|quit|shut)(?: out of| down)? (?:it|that|that window|that program|that app|that game)(?: again| now)?"):
         return "close it", ""
+    if m(r"(?:close|exit|quit|shut)(?: out of| down)? (?:this|the window|this window|this program|this app|the (?:current|front) window)"):
+        return "close this", ""
+    if r := m(r"close the window \"(.+?)\"?"):
+        return "close window", r[1]
+    if r := m(r"(?:re-?open|bring back|open back up|restore) (?:the |my |that )?(.{2,60}?)(?: (?:again|back up|you (?:just )?closed|i (?:just )?closed))*|open (?:the |my |that )?(.{2,60}?) (?:you|i) (?:just )?closed(?: again)?"):
+        name = r[1] or r[2]
+        return "bring back", "" if name in ("it", "that", "last one", "last thing", "window", "program") else name
     if r := m(rf"(?:close|exit|quit)(?: out of| down)? {THE}([\w .+#-]{{2,30}}?)(?: (?:window|app|program|application))?"):
         return "close", r[1]
     # ---- searching and opening ----
@@ -186,6 +208,16 @@ def help_text(wake):
 If something can mean different things, I ask. "remember that..." and "make a shortcut called..." work too."""
 
 
+EVERY = re.compile(r"^(?P<do>.{4,220}?)[\s.,;:]+(?:and )?(?:please )?(?:always )?(?:remember|save|keep|store) (?:that|this|it)(?: (?:in|to|into) (?:your |the |my )?(?:memor(?:y|ies)|mind))?"
+                   r"(?:[, ]+(?:for |and do (?:that|it|this) )?(?:every ?time|whenever|when|each time|always when|if) i (?:say|ask(?: you)?(?: to)?|tell you to|type) [\"']?(?P<name>.{3,60}?)[\"']?)?[.! ]*$", re.I | re.S)
+
+
+def to_keep(text):
+    """"close Discord but keep it in the tray. remember that for every time I say close Discord" -> (what to do now, the words it belongs to). None if nothing is to be kept."""
+    m = EVERY.match(text.strip())
+    return (m["do"].strip(" ,;"), (m["name"] or "").strip(" .\"'")) if m and (m["name"] or re.search(r"\bmemor", text, re.I)) else None
+
+
 def typed(text):
     """"type hello there" gives the words as they were said. Not for "type my name" or "type a poem", that is for the AI."""
     r = re.match(r"\W*(?:(?:please|now|then|and|can you|just)\s+)*(?:type|type out)\s*[:,]?\s+(.+)$", text.strip(), re.I | re.S)
@@ -204,6 +236,8 @@ def read(text):
     if not t or len(t) > 260:
         return None
     whole = one(t)
+    if whole and whole[0] in ("close", "move", "move tab", "close window") and ("tray" in t or whole[0] != "close"):
+        return [whole]
     if whole and whole[0] in ("search", "youtube", "scroll to"):       # "google cats and dogs" is one thing
         return [whole] if not re.search(r"\band (?:open|click|play|find|tell|then)\b", t) else None
     if whole and not re.search(r"\b(?:and|then)\b", t):
@@ -298,7 +332,7 @@ def run(hands, pc, steps):
     """Does the steps. Returns what to say, or None if the AI should do it instead, but only before anything was done."""
     plans, said = {}, []
     for i, (what, value) in enumerate(steps):
-        if what in ("open", "go", "open on", "open in"):
+        if what in ("open", "go", "open on", "open in"):       # looked up before anything is done
             if what == "go":
                 continue
             try:
@@ -373,9 +407,18 @@ def do(hands, pc, what, value, ready):
                 except Exception as e:
                     hands.log(f"hands: {value} it: {e}")
         return pc.volume(value)
+    if what == "move tab":
+        name, where = value.split("\n")
+        if not name:
+            hands.that(pc)
+        return pc.move_tab(where, name)
     if what == "move":
         name, where = value.split("\n")
-        if name:
+        if name[:1] == "@":
+            pc.target = pc.on_screen(name[1:])
+        elif name == "~it":
+            hands.that(pc)
+        elif name:
             found = pc.open_window(name)
             h = found[0]["hwnd"] if len(found) == 1 else pc.browser_window(name) if not found else None
             if not h:
@@ -420,7 +463,9 @@ def do(hands, pc, what, value, ready):
         return pc.screenshot()
     if what == "size":
         how, _, name = value.partition(" ")
-        if name:
+        if name == "~it":
+            hands.that(pc)
+        elif name:
             found = pc.open_window(name)
             if not found:
                 return None
@@ -434,6 +479,14 @@ def do(hands, pc, what, value, ready):
         return "it is closed" if out.startswith("pressed \"") else None
     if what == "close it":
         return hands.close_last(pc)
+    if what == "close this":
+        pc.use_front()
+        return pc.close_window(pc.target) if pc.target else None
+    if what == "close window":
+        same = [x for x in pc.windows() if not x["closed"] and x["title"].lower().rstrip("\u2026").startswith(value.rstrip("\u2026")[:60])]
+        return pc.close_window(same[0]["hwnd"]) if len(same) == 1 else None
+    if what == "bring back":
+        return pc.bring_back(value)
     if what == "close":
         found = pc.open_window(value)
         if len(found) != 1:                     # no such window, or several: the AI has a look
