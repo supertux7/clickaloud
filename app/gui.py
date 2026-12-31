@@ -312,7 +312,7 @@ class Chat(QScrollArea):
         self.add(f, Qt.AlignRight)
 
     def theirs(self, text, color=""):
-        w = Words(text, 15 if not P.METRO or not color else 13, color=color, select=True).rich()
+        w = Words(P.loose(text), 15 if not P.METRO or not color else 13, color=color, select=True).rich()
         if P.METRO and not color:               # its answers have a line in the accent color
             w.setStyleSheet(f"color: {P.TEXT}; background: transparent; border: 0 solid {P.ACCENT}; border-left-width: 3px; padding: 4px 0 4px 14px;")
         self.add(w)
@@ -321,9 +321,9 @@ class Chat(QScrollArea):
         """What went wrong in plain words. The technical part only shows up when somebody wants it."""
         f = QFrame()
         v = column(f, gap=0)
-        v.addWidget(Words(text, 15 if not P.METRO else 13, color=P.BAD, select=True))
+        v.addWidget(Words(P.loose(text), 15 if not P.METRO else 13, color=P.BAD, select=True))
         if details:
-            more = Words(details, 11, color=P.DIM, select=True)
+            more = Words(P.loose(details), 11, color=P.DIM, select=True)
             more.hide()
             h = row(gap=14)
 
@@ -1573,7 +1573,7 @@ class Window(QWidget):
         for k, x in picks:
             name = app.picks.label(k)
             name = name.removeprefix("your ").removeprefix("the ")
-            line(g, x, name[:1].upper() + name[1:] if not k.startswith("open ") else f"When you say {name}",
+            line(g, x[:1].upper() + x[1:], name[:1].upper() + name[1:] if not k.startswith("open ") else f"When you say {name}",
                  button("Forget", lambda k=k: (app.picks.set(k, None), self.settings_again()), "", 13))
         if not picks:
             line(g, "Nothing yet", "When it asks which program you want for something, it remembers your answer here.")
@@ -2007,6 +2007,7 @@ def start(make=Window):
     if os.name == "nt" and Path(sys.executable).name.lower().startswith("python"):       # Clickaloud.exe has its own icon
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Clickaloud")
     qt = QApplication(sys.argv[:1])
+    qt.clipboard().dataChanged.connect(P.clean_copy)
     load_fonts()
     cfg = main.load()
     use_look(cfg)

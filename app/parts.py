@@ -3,7 +3,7 @@ import html, math, os, re, time
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QPainter, QPainterPath, QPainterPathStroker, QPen,
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPainterPath, QPainterPathStroker, QPen,
                            QPixmap, QPolygonF)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
@@ -21,6 +21,7 @@ FLAT = dict(BG="#000000", SURF="#171717", RAISED="#262626", LINE="#3A3A3A", EDGE
 RED, BAD = "#FF6B72", "#FF9CA1"
 COLORS = [("Red", "#E5142B"), ("Orange", "#F26B1D"), ("Yellow", "#FFD84D"), ("Green", "#35B855"), ("Teal", "#14B0A2"), ("Blue", "#2F7BFF"), ("Purple", "#8E5BFF"),
           ("Pink", "#FF4FA0")]
+BREAK = "\u200b"                                # invisible, a line may end here
 METRO, BG, SURF, RAISED, LINE, EDGE, TEXT, DIM, MINE, ASK, DONE, START = False, *[""] * 11       # set_look fills these
 
 
@@ -433,6 +434,32 @@ def pretty(text):
     return "".join(out)
 
 
+def breakable(text, metrics, most):
+    """Long addresses and paths have no spaces, so they get invisible places where a line may end."""
+    def cut(m):
+        word, out, line = m[0], "", ""
+        if metrics.horizontalAdvance(word) <= most:
+            return word
+        for c in word:
+            if line and metrics.horizontalAdvance(line + c) > most:
+                out, line = out + line + BREAK, ""
+            line += c
+        return out + line
+    return re.sub(r"\S+", cut, text.replace(BREAK, ""))
+
+
+def loose(text):
+    """The same for texts that fill the whole width: a word that is very long may end anywhere."""
+    return re.sub(r"[^\s*`]{29,}", lambda m: BREAK.join(m[0][i:i + 6] for i in range(0, len(m[0]), 6)), text)
+
+
+def clean_copy():
+    """Without those places when the text is copied."""
+    c = QGuiApplication.clipboard()
+    if c.ownsClipboard() and BREAK in c.text():
+        c.setText(c.text().replace(BREAK, ""))
+
+
 class Words(QLabel):
     """Text that wraps and can be selected."""
 
@@ -456,9 +483,18 @@ class Words(QLabel):
         return self
 
     def fit(self, most):
-        """As narrow as the text allows, for the bubbles."""
-        r = self.fontMetrics().boundingRect(0, 0, most, 100000, Qt.TextWordWrap, self.text())
-        self.setFixedWidth(min(most, r.width() + 3))
+        """As narrow as the text allows, for the bubbles. Asks the label itself how high it gets, so no word is ever cut off."""
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16777215, 16777215)
+        self.setText(breakable(self.text(), self.fontMetrics(), most - 6))
+        high = self.heightForWidth(most)
+        words = re.split(rf"[\s{BREAK}]+", self.text())
+        least, wide = min(most, max(math.ceil(self.fontMetrics().horizontalAdvance(x)) for x in words) + 2), most       # one word alone does not get higher, it gets cut
+        while least < wide:
+            half = (least + wide) // 2
+            least, wide = (least, half) if self.heightForWidth(half) <= high else (half + 1, wide)
+        wide = min(most, wide + 2)
+        self.setFixedSize(wide, max(high, self.heightForWidth(wide)))
 
 
 def button(text, press, look="", px=14):

@@ -8,6 +8,7 @@ import limits
 import programs
 
 YOU_PICK = "You pick"
+EVERY = "ask every time"                        # stands where else the picked program is
 ANY = re.compile(r"(?:you|just) (?:pick|choose|decide)(?: (?:one|for me|something))?|(?:i )?(?:don't|do not|dont) (?:care|mind|know)|doesn't matter|does not matter|whatever|whichever|any(?:thing|one| of them)?|"
                  r"surprise me|up to you|no idea|either(?: one)?|random|something")
 DROP = re.compile(r"(?:never ?mind|forget (?:it|about it)|cancel(?: (?:it|that))?|stop|none(?: of (?:them|those|these))?|nothing|don't|no(?: thanks)?|leave it)")
@@ -168,10 +169,12 @@ class Picks:
         self.tell()
 
     def tell(self):
-        programs.PICKED = {k: v for k, v in self.all.items() if k in programs.ALSO}
+        programs.PICKED = {k: v for k, v in self.all.items() if k in programs.ALSO and v != EVERY}
 
     def set(self, key, value, seen=()):
         """seen: what there was to pick from. If there is more one day, it asks again."""
+        if value and value != EVERY and self.all.get(key) == EVERY:
+            return                              # he wants to be asked every time, so an answer counts only once
         if value:
             self.all[key], self.seen[key] = value, list(seen)
         else:
@@ -186,6 +189,50 @@ class Picks:
     @staticmethod
     def label(key):
         return BY_KEY[key]["label"] if key in BY_KEY else f"\"{key[5:]}\"" if key.startswith("open ") else key
+
+
+def always_ask(text):
+    """"When I say open Minecraft always ask", "ask which Minecraft every time I say open". Gives "minecraft", or ''."""
+    t = re.sub(r"[\"'\u201c\u201d`]", "", str(text).lower().replace("\u2019", "'"))
+    t = re.sub(r"\bevery ?time\b|\beach time\b", "whenever", " ".join(re.sub(r"[,.!?:;]+(?=\s|$)", " ", t).split()))
+    t = re.sub(r"^(?:(?:please|can you|could you|no|ok|okay|and|remember(?: that| to)?) )+", "", t)
+    if not re.search(r"\bask\b", t) or re.search(r"\b(?:don't|dont|do not|never|stop|not) ask\b", t):
+        return ""
+    says = r"(?:i|the user) (?:says?|types?|asks?(?: you)?(?: to)?|tells? you to|wants?(?: you)? to|opens?)"
+    m = re.match(rf"(?:when(?:ever)?|if) {says} (?:to )?(?:(?:open(?: up)?|start|launch|play|run) )?(.{{2,30}}?) (?:then |please |you should |you )*(?:always )?ask\b", t) or \
+        re.search(rf"\bask\b(?: me| the user)?(?: about| for)?(?: (?:which|what)(?: (?:one|version|kind|type)(?: of)?)?)? (?!(?:to|me|when|whenever|if)\b)([a-z0-9][\w .+-]{{1,30}}?)(?: (?:i mean|to open|i want|it is|version|launcher|app|program|one))* (?:always|whenever|when)\b", t) or \
+        re.search(rf"\bask\b.*\b(?:whenever|when|if) {says} (?:to )?(?:(?:open(?: up)?|start|launch|play|run) )?(.{{2,30}})$", t) or \
+        re.match(r"always ask(?: me)? (?:which|what|about|for)(?: one)?(?: of)? (.{2,30}?)(?: (?:to open|i mean|i want|version|launcher))*$", t)
+    name = re.sub(r"^(?:the |my |me |which |what |open |start )+| (?:please|again|first|to open)$", "", m[1]).strip() if m else ""
+    return "" if name in ("", "it", "that", "me", "one", "first", "before", "question", "questions", "you", "something", "open") else name
+
+
+def set_always(name, picks, menu):
+    """From now on it asks each time. Returns what to say, or None if there is nothing to pick from."""
+    g = kind_of(name)
+    key, options = (g["key"], there(g, menu)) if g else (f"open {programs.plain(name)}", related(name, menu))
+    if len(options) < 2:
+        return None
+    picks.set(key, EVERY, options)
+    return f"Okay, I'll ask every time: {', '.join(options[:-1])} or {options[-1]}."
+
+
+def nickname(text, menu):
+    """""Minecraft" from the start menu is legacy Minecraft": (the program, what he calls it), or None."""
+    t = re.sub(r"[\"\u201c\u201d]", "", " ".join(text.split())).strip(" .!'")
+    m = re.fullmatch(r"(?:no,? |ok(?:ay)?,? |the |so )*(.{2,40}?)(?:,? (?:the one )?(?:from|in|on) the start menu)? (?:is|=|means) (?:called |what i call |really |actually |just )?(?:the |my )?(.{3,40})", t, re.I)
+    if not m:
+        return None
+    a, b = programs.exact(m[1], menu), programs.exact(m[2], menu)
+    if bool(a) == bool(b):
+        return None
+    hit, name = (a[0], m[2]) if a else (b[0], m[1])
+    # only a name for it, not "Discord is slow": it shares a word with the program, or he says "means"
+    if not set(programs.plain(name).split()) & set(programs.plain(hit).split()) and not re.search(r" (?:means|=|is called|is what i call) ", f" {t} ", re.I) or len(name.split()) > 4:
+        return None
+    if re.search(r"\b(?:not|open|closed|running|broken|slow|bad|good|better|cool|fun|the best|installed|in|on|too|so|very|still|already|gone|missing|loading|frozen)\b", name, re.I):
+        return None
+    return hit, name
 
 
 def still_good(picks, key, options, menu):
@@ -238,8 +285,18 @@ def change(text, picks, menu):
             options = there(g, menu)
             hit = match(m[1], options) or next((n for n, _ in menu if programs.plain(n) == programs.plain(m[1])), None)
             if hit and re.fullmatch(r"(?:my |the )?[\w ]{2,24}", m[2]):
+                picks.all.pop(g["key"], None)   # also when it was asked every time until now
                 picks.set(g["key"], hit, options)
                 return f"Okay, {hit} is {g['label']} from now on."
+    name = always_ask(text)
+    if name:
+        said = set_always(name, picks, menu)
+        if said:
+            return said
+    nick = nickname(text, menu)
+    if nick:
+        picks.set(f"open {programs.plain(nick[1])}", nick[0])
+        return f"Got it, \"{nick[1]}\" is {nick[0]}."
     m = re.fullmatch(r"(?:ask me again|ask again|forget|change|reset|forget about)(?: (?:about|for|which|what))?(?: (.{2,50}))", t)
     if m:
         g = kind_of(m[1])
@@ -247,7 +304,7 @@ def change(text, picks, menu):
         if key and key in picks.all:
             old = picks.all[key]
             picks.set(key, None)
-            return f"Okay, I forgot that it was {old}. I'll ask you next time."
+            return f"Okay, I forgot that it was {old}. I'll ask you next time." if old != EVERY else "Okay, I won't ask every time any more. Tell me once more, then I remember it."
     return None
 
 
@@ -350,10 +407,23 @@ def find(task, menu, picks, windows=None, much=1, last=""):
         hit = programs.exact(m[1] or m[2], menu)
         if hit:
             return [{"key": f"open {programs.plain(before[1])}", "ask": None, "options": (), "tell": True, "use": lambda a, n=hit[0]: (f"open \"{n}\"", "")}]
+    # "no, legacy minecraft", right after it opened the wrong one
+    m = re.fullmatch(r"(?:the |my )?([\w .+-]{3,40})", t)
+    if m and before and re.match(r"\W*(?:no|nope|not that(?: one)?|wrong(?: one)?)\b", task, re.I) and not re.match(r"(?:open|close|start|click|play|move|stop|that|this|it|not|you|i|go|undo|the other)\b", m[1]):
+        name = programs.plain(m[1])
+        old, hit = picks.all.get(f"open {name}"), programs.exact(name, menu)
+        one = old if old and programs.exact(old, menu) else hit[0] if hit else ""
+        if one:
+            return [{"key": "", "ask": None, "options": (), "use": lambda a: (f"open \"{one}\"", "")}]
+        options = related(name, menu)
+        if options and much:
+            return [which(name, options, f"Which one is \"{m[1]}\"?")]
     # a name that nothing here has, like "legacy minecraft": the user knows what it is
     m = re.fullmatch(rf"(?:open(?: up)?|start(?: up)?|launch|run|play) (?:the |my )?(.{{3,50}})", t)
     if m:
         old = picks.all.get(f"open {programs.plain(m[1])}")
+        if old == EVERY and len(options := related(m[1], menu, without)) > 1:
+            return [which(m[1], options, "Which one do you want?")]
         if old and old not in without and programs.exact(old, menu):
             return [{"key": "", "ask": None, "options": (), "use": lambda a: (f"open \"{old}\"", "")}]
         if much and unknown(m[1], menu):
@@ -376,7 +446,7 @@ def find(task, menu, picks, windows=None, much=1, last=""):
             out.append({"key": "", "ask": None, "options": (), "use": lambda a, g=g, old=old: with_program(task, t, g, old)})
         elif len(options) > 1:
             use = lambda a, g=g: with_program(task, t, g, a)
-            out.append({"key": g["key"], "ask": g["ask"] if much else None, "options": options, "use": use})
+            out.append({"key": g["key"], "ask": g["ask"] if much or picks.all.get(g["key"]) == EVERY else None, "options": options, "use": use})
         elif len(options) == 1:
             out.append({"key": "", "ask": None, "options": (), "use": lambda a, g=g, one=options[0]: with_program(task, t, g, one)})
         elif g["key"] == "minecraft" and menu and much:
@@ -437,7 +507,7 @@ def ask_all(task, menu, picks, ask, windows=None, much=1, log=print, last=""):
             answer = q["options"][0] if q["options"] else ""
             if q.get("tell") and q["key"]:      # the user said exactly which one
                 name = q["use"](answer)[0][6:-1]
-                if picks.all.get(q["key"]) != name:
+                if picks.all.get(q["key"]) not in (name, EVERY):
                     picks.set(q["key"], name, q["options"])
                     hints.append("!" + name)
         else:
@@ -483,8 +553,9 @@ def ask_all(task, menu, picks, ask, windows=None, much=1, log=print, last=""):
                 if limits.SECRET.search(answer):
                     return None, "That looks like something secret, so I leave that to you."
             elif q["key"]:
-                picks.set(q["key"], answer, options)
-                hints.append("!" + answer)
+                if picks.all.get(q["key"]) != EVERY:
+                    picks.set(q["key"], answer, options)
+                    hints.append("!" + answer)
             log(f"asked: {q['ask']} -> {answer[:120]}")
         task, hint = q["use"](answer)
         if hint:

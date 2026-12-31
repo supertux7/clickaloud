@@ -110,6 +110,27 @@ for t in ('thanks','you did it','hello','who are you','nice job man','ok thanks!
     fresh(*FOUR);r=say(t,ai=['# x\nclose_tab GitHub','done Anytime.']);ok('chat: '+t,tabs()==FOUR and KEYS==[],(r,LOG))
 import manner
 for t in ('close it','thanks now close it','good, open youtube','no','hi open steam','what is my ip'): ok('no chat: '+t,not manner.only_chat(t))
+# ---- the log of beta 11 ----
+import questions as QQ
+for t_,n in (('when i say open minecraft always ask','minecraft'),("ask which minecraft everytime i say open minecraft'",'minecraft'),('ask which minecraft everytime i say open','minecraft'),('always ask which minecraft','minecraft'),
+    ('When the user says "open Minecraft", always ask which version: legacy (Xbox One Edition) or Java','minecraft'),('every time i open minecraft ask me which one','minecraft'),('ask me which minecraft every time','minecraft'),('ask me when i say open my music','music'),
+    ('ask before you delete something',''),("don't ask when i say open minecraft",''),('ask chatgpt what a cat is',''),('open minecraft',''),('always ask first',''),('ask me every time','')):
+    ok('always ask: '+t_[:50],QQ.always_ask(t_)==n,repr(QQ.always_ask(t_)))
+a.picks.set('minecraft','Minecraft',['Minecraft','Prism Launcher','CurseForge']);fresh(*FOUR)
+r=say('when i say open minecraft always ask');ok('says what it does',not PROMPTS and 'every time' in str(r),r)
+for n in range(2):
+    fresh(*FOUR);r=say('open minecraft','Prism Launcher');ok('asks again and again',r[0][0]=='question' and where('Prism') is not None and a.picks.all['minecraft']==QQ.EVERY,(r,a.picks.all))
+fresh(*FOUR);r=say('no open "Minecraft" from the start menu');ok('exactly that one, still asks next time',where('Minecraft') is not None and a.picks.all['minecraft']==QQ.EVERY,(r,a.picks.all))
+r=say('"Minecraft" from the start menu is legacy minecraft');ok('a name for it',a.picks.all.get('open legacy minecraft')=='Minecraft' and not PROMPTS,(r,a.picks.all))
+fresh(*FOUR);say('open minecraft','Prism Launcher');r=say('no. legacy minecraft');ok('no. legacy minecraft',where('Minecraft') is not None and not PROMPTS,(r,state(),LOG))
+fresh(*FOUR);r=say('open legacy minecraft');ok('open legacy minecraft',where('Minecraft') is not None and not PROMPTS,(r,state()))
+a.picks.set('open legacy minecraft',None);fresh(*FOUR);say('open minecraft','Prism Launcher');r=say('no. legacy minecraft','Minecraft');ok('not known yet: asks',r[0][0]=='question' and where('Minecraft') is not None,(r,state()))
+r=say('use prism launcher for minecraft from now on');ok('and back to one',a.picks.all['minecraft']=='Prism Launcher',(r,a.picks.all))
+r=say('let it ask me about minecraft please',ai=['# x\nremember When the user says "open Minecraft", always ask which one\ndone Noted.']);ok('also when the AI writes it down',a.picks.all['minecraft']==QQ.EVERY,(r,a.picks.all,LOG))
+for t_ in ('discord is slow','minecraft is not open','youtube is a website','steam is still loading','is minecraft open','what is discord','my music is in the music folder'): ok('no name: '+t_,QQ.nickname(t_,MENU) is None,QQ.nickname(t_,MENU))
+a.learned.tell('When the user says "open Minecraft", always ask which version: legacy or Java');a.picks.set('minecraft',None);a.picks.all['minecraft']='Minecraft'
+b2=M.App({**cfg},lambda:None,lambda t:None,lambda *x:None,model);ok('old note becomes real',b2.picks.all.get('minecraft')==QQ.EVERY and not any('always ask' in x for x in b2.learned.told()),(b2.picks.all,b2.learned.told()))
+a.picks.set('minecraft',None)
 import manner
 class D:
     def random(s):return .1

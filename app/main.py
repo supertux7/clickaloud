@@ -12,7 +12,7 @@ import manner
 import questions
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0 beta 11"
+VERSION = "1.0.0 beta 12"
 DEFAULTS = {"context": 16384, "max_steps": 300,
             "converse": False, "manner": True, "instant": True, "questions": 1, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
@@ -191,6 +191,12 @@ class App:
         self.agent.hurry = lambda: self.stop.is_set() and self.busy or not self.tasks.empty() or not self.running
         self.asked_before = ""                  # the request before this one, for "it's a separate item in the start menu"
         self.picks, self.asked = questions.Picks(HERE / "picks.json"), None       # which launcher, which music app
+        for x in self.learned.told():           # until beta 12 "always ask which one" was only a note that nobody looked at
+            g = questions.kind_of(questions.always_ask(x) or "-")
+            if g and self.picks.all.get(g["key"]) != questions.EVERY:
+                self.picks.set(g["key"], questions.EVERY)
+            if g:
+                self.learned.forget(x)
         self.manner, self.own = manner.Manner(), ""      # how it talks, and the shortcut of the user that is being done
         self.hands, self.last_used = None, ("web", 0.0)
         if cfg["whole_pc"] and (os.name == "nt" or cfg.get("make_pc")):
@@ -223,6 +229,7 @@ class App:
         self.hands = hands.Hands(self.cfg, make, pointer, self.learned, model, None, on, log, web=self.on_web, about=lambda: self.agent.about + "\n" + self.agent.rules,
                                  asker=asker, halt=self.stop, own_thread=False)
         self.hands.inbox = self.agent.inbox
+        self.hands.ask_about = lambda text: (name := questions.always_ask(text)) and questions.set_always(name, self.picks, self.menu())
         self.agent.pc = self.on_pc
 
     @property
@@ -491,6 +498,8 @@ class App:
     def clear_up(self, task):
         """Asks first if the request can mean different things. Returns the clear request, or None if the user dropped it."""
         self.hands.hints = []
+        if manner.only_chat(task):
+            return task
         if instant.read(task) == [("close it", "")] and self.cfg["questions"] and not self.cfg["yolo"]:
             titles = self.hands.quick(lambda pc: None if self.hands.subject(pc) else [x["title"] for x in pc.windows() if not x["closed"]])
             if titles:                          # better one question than closing the wrong thing

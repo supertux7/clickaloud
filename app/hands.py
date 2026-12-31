@@ -174,6 +174,7 @@ class Stop(Exception):
 class Hands:
     Stop = Stop
 
+    ask_about = staticmethod(lambda text: None)     # the app puts something in here
     streams = True                              # model() can hand over each line of an answer as soon as it is written
 
     def __init__(self, cfg, make_pc, cursor, learned, model, report, on=lambda kind, text: None, log=print, web=None, about=lambda: "", asker=None,
@@ -1009,6 +1010,8 @@ class Hands:
                 pc.window(n)
             return True, pc.size(do)
         if do == "remember":
+            if self.ask_about(text):            # "always ask which one": that has a place of its own, where opening looks
+                return True, "remembered, it is asked every time from now on"
             return True, "remembered" if self.learned.tell(text) else "that looks like something secret, so it is not kept"
         if do == "move_tab":
             m = re.match(rf"(?:to )?(?:the )?({screens.WORDS})(?: (?:monitor|screen|display))?\s*(?:the )?(.*?)(?: tab)?$", text, re.I)
