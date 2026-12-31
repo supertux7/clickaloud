@@ -1,7 +1,8 @@
 """What may be closed. Decided here in plain code, never by the AI: only what the user named, and only as many as he said."""
 import difflib, re
 
-ASKED = re.compile(r"\b(?:close|exit|quit|shut|kill|get rid of|x out|terminate)\b", re.I)
+ASKED = re.compile(r"\b(?:clos(?:e[ds]?|ing)|exit(?:ed)?|quit|shut|kill(?:ed)?|get rid of|x out|terminate)\b(?! captions?)", re.I)
+IT = re.compile(r"(?:it|that|this|them|these|those)\b(?=\W*$|\W*(?:in|on|and|but|without|with|now|please|again|too|down|up|out|to|from|for|right|then|don.?t|do|or|real|quick\w*|off|all)\b)", re.I)
 MANY = re.compile(r"\b(?:all|every|everything|both|tabs|windows|programs|apps|rest|others)\b", re.I)
 NUMBER = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 VERB = re.compile(r"^\W*(?:(?:then|now|also|please)\s+)*(?:open|start|launch|go|play|pause|type|write|search|find|move|put|make|create|click|press|scroll|turn|set|mute|unmute|reopen|tell|show|look|switch|"
@@ -65,6 +66,11 @@ def is_meant(task, title, app=""):
         want = [w for w in want if w not in ("blank", "empty", "new", "unused")]
         return bool(BLANK.match(title.strip())) or bool(want) and named(want, title, app)
     return not want or bool(MANY.search(" ".join(part(task)))) and not want or named(want, title, app)
+
+
+def means_it(task):
+    """"Close it", also with something behind it that is no name, like "close it and don't save" or "close it in discard"."""
+    return any(IT.match(x.strip()) for x in part(task))
 
 
 def named(want, title, app=""):

@@ -1475,6 +1475,7 @@ class Window(QWidget):
         g.addSpacing(12)
         line(g, "Always on top", "This window stays in front. The AI does not see it and clicks right through it.", switch("on_top", "Always on top", state=True))
         line(g, "A bit of character", "Now and then it says something of its own. Off means only the facts.", switch("manner", "A bit of character", state=True))
+        line(g, "Quick commands", "Small things like volume, scrolling, pause or opening one program happen at once. Off means the AI does everything.", switch("instant", "Quick commands"))
         g = group("What it may do")
         g.setContentsMargins(18, 6, 16, 14)
         line(g, "Use the whole PC", "Programs, files, settings and commands, with its own pointer. It asks before it deletes, sends, buys, installs or changes "

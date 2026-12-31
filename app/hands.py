@@ -87,7 +87,8 @@ already see everything they need. Write a single one when you must see what happ
 Do the obvious thing:
 - What the user names is usually already on the screen or was just used. Look at the open window first and use what is there. Do not open a new tab, window or website for something that is already open.
 - "The tab", "the page", "the video", "it" mean the one in front, or the one from the last task. "Play the video" with a video on the screen means press play on it, "click the video" means the link with that title.
-- Words that were spoken can be misheard. If a name sounds like something on the screen, that is what they mean.
+- Words that were spoken can be misheard. If a name sounds like something on the screen, that is what they mean. "Closed notepad" means close it, "opened" means open.
+- Typos are normal. What they name may have another title by now: a Control Panel window is called like the page it shows.
 {ask}
 Rules:
 - It waits by itself until things have loaded, so never wait for that.
@@ -157,6 +158,9 @@ def rules(web, much=1, character=True):
 def dig(raw):
     raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.S)
     return json.JSONDecoder(strict=False).raw_decode(raw[raw.index("{"):])[0]
+
+
+ON_SCREEN = re.compile(rf"\b(?:on|from|in) (?:the |my )?({screens.SCREEN}|{screens.SIDE})\b", re.I)
 
 
 def pc_guarded(pc):
@@ -284,10 +288,10 @@ class Hands:
             return f(self.pc)
         return self.job(go)
 
-    def obvious(self, task):
-        """Does it right away, if it is clear what to do. Returns what to say, or None if the AI has to think about it."""
+    def obvious(self, task, own=False):
+        """Does it right away, if it is something tiny or a shortcut of the user (own). Returns what to say, or None if the AI has to think about it."""
         steps = instant.read(task)
-        if not steps:
+        if not steps or not own and not (instant.simple(steps) and (self.cfg.get("instant", True) or steps[0][0] == "close window")):
             return None
         self.half, self.trace = "", []
 
@@ -372,15 +376,38 @@ class Hands:
         task = self.job_text
         if tab and title in self.my_tabs or not tab and h in self.my_windows:
             return                              # it opened that itself during this task
-        if not closing.ASKED.search(task) or not closing.part(task):
-            raise ValueError(f"the user did not ask to close anything, so \"{title[:50]}\" stays open")
-        if self.closings >= closing.most(task):
+        if self.no_close:
+            raise ValueError("the user said no. Close nothing else. Write done")
+        asked = bool(closing.part(task))
+        if asked and self.closings >= closing.most(task):
             raise ValueError(f"you already closed {self.closings}, that is as many as the user asked for. Do not close anything else. Write done")
-        if not closing.is_meant(task, title, app):
-            raise ValueError(f"\"{title[:50]}\" is not what the user wants closed. Find the right one, or say with done that it is not open")
-        if not closing.words(task) and closing.most(task) == 1 and h not in self.may_mean:      # "close it": only what that can mean
-            raise ValueError(f"it is not clear that the user means \"{title[:50]}\". Ask him")
+        if not asked and not re.search(r"\b(?:off my|away|rid|tidy|clean|done with|don'?t need|hide|remove|put (?:it|that) out)\b", f"{task} {self.told}", re.I):
+            raise ValueError(f"the user did not ask to close anything, so \"{title[:50]}\" stays open")
+        want = closing.words(task)
+        if closing.spared(task) and closing.named(closing.spared(task), title, app):
+            raise ValueError(f"the user wants to keep \"{title[:50]}\"")
+        fits = asked and closing.is_meant(task, title, app) and (bool(want) or closing.most(task) > 1 or h in self.may_mean) or asked and closing.means_it(task) and h in self.may_mean
+        said = [q for q in re.findall(r"[a-z0-9]+", self.told.lower()) if q not in closing.SMALL and len(q) > 1]
+        if not fits and not (said and closing.named(said, title, app)):
+            right = next((t for t, a in self.open_names() if t != title and (asked and want and closing.is_meant(task, t, a))), None)
+            if right:                           # what he named is there, so this is a mix-up
+                raise ValueError(f"\"{title[:50]}\" is not what the user wants closed, but \"{right[:60]}\" is")
+            if self.cfg.get("yolo"):
+                raise ValueError(f"it is not clear that the user wants \"{title[:50]}\" closed, so it stays open. Say so with done")
+            if not self.allowed(f"Should I close \"{title[:70]}\"?"):       # one question is better than being stuck or closing the wrong thing
+                self.no_close = True
+                raise ValueError("the user said no. Close nothing else. Write done")
         self.closings += 1
+
+    def open_names(self):
+        """[(title, program)] of everything that is open, also the tabs of the browser it works in."""
+        pc = self.pc
+        out = [(x["title"], x["app"]) for x in pc.windows() if not x["closed"]]
+        try:
+            out += [(x[2], "") for x in pc.tabs()] if pc.in_browser() else []
+        except Exception as e:
+            self.log(f"hands: tabs: {e!r}"[:160])
+        return out
 
     def close_front_tab(self, pc):
         """The tab in front, if that is really the one."""
@@ -608,7 +635,7 @@ class Hands:
         self.rejected = self.bad = 0
         self.no_use, self.fresh_page = None, False      # what did nothing, and whether a page was just opened
         self.last_press = self.last_key = None
-        self.may_mean = set()
+        self.may_mean, self.no_close, self.told = set(), False, ""      # what "it" can be, if he said no to closing, and what he answered
         self.closings, self.my_tabs, self.my_windows = 0, set(), set()      # how much it closed, and what it opened itself in this task
         self.where_done, self.chosen = {}, None     # in which window it did what, and the window it chose itself
         self.spots, self.rolls, self.typed = [], 0, None        # where it clicked on the picture, how often it scrolled, and the box it typed into last
@@ -621,13 +648,15 @@ class Hands:
         known, self.ways = self.learned.intro(task)
         self.job_text, self.said_no = task, set()
         self.no_run, self.last_what, self.refused, self.locked = 0, "", 0, ""
-        self.acts = {k: v for k, v in ACTS.items() if (k != "web" or self.web) and (k != "wait" or PAUSE.search(task))}
+        self.acts = {k: v for k, v in ACTS.items() if (k != "web" or self.web) and (k != "wait" or PAUSE.search(task))} if not manner.only_chat(task) else {"done": "t"}      # after "thanks" it does nothing, it only answers
         old = "".join(f"- \"{t[:120]}\" -> {r[:200]}\n" for t, r in self.before)
         about = self.about().strip()[:1500]
         meanwhile, self.meanwhile, half, self.half = self.meanwhile, [], self.half, ""
         intro = ("Done since then, without you:\n" + "\n".join(f"- {x}" for x in meanwhile) + "\n" if meanwhile else "") + knows.tips(task) + known + \
             f"\nThe user's task{' (spoken)' if self.spoken else ''}: {task}" + (f"\n{half}" if half else "")
         intro += "".join(f"\n{x}" for x in self.hints) + self.lately(pc)
+        way = instant.hint(instant.read(task) or [])
+        intro += f"\nMaybe the shortest way, but only if it fits what they want and what you see: {way}" if way else ""
         said, self.hints, self.asked = rules(self.web, self.cfg.get("questions", 1), self.cfg.get("manner", True)), [], 0
         if not (self.talk and self.talk.rules == said and self.talk.next(intro, self.last_result)):
             self.talk = Talk(said, (f"Earlier tasks, already finished:\n{old}\n" if old else "") + (f"About the user:\n{about}\n" if about else "") + intro,
@@ -641,6 +670,8 @@ class Hands:
             named = pc.use_front(knows.BROWSER if knows.IN_BROWSER.search(task) else (), task)
         x = self.subject(pc)
         self.may_mean = {q for q in (pc.target, x and x["hwnd"], next((q["hwnd"] for q in pc.windows()), None)) if q}
+        if spot := ON_SCREEN.search(task):      # "close the window on main"
+            self.may_mean |= {q["hwnd"] for q in pc.seen_on(spot[1])} if hasattr(pc, "seen_on") else set()
         x = x if IT.search(task) and not named else None
         if x:                                   # "move it": what it worked with last, not what happens to be in front
             pc.target = x["hwnd"]
@@ -882,7 +913,7 @@ class Hands:
         nothing = result.startswith("nothing")
         if nothing and do in ("click", "double_click", "right_click", "click_at", "key", "type", "type_enter", "scroll_down", "scroll_up") and pc_guarded(self.pc):
             title = self.pc.info(self.pc.target)["title"][:60]      # trying on would never help
-            self.locked = f"\"{title}\" is open, but it runs as administrator, and Windows lets no other program click in there. That last bit is yours: {self.now[:1].lower() + self.now[1:]}."
+            self.locked = f"\"{title}\" is open, but it runs as administrator, and Windows lets no other program click in there. From here on it needs your hand. I was about to {self.now[:1].lower() + self.now[1:]}."
         if do == "click_at" and self.spots:
             self.spots[-1][3] = nothing
         elif not nothing and do not in ("look", "screen", "wait", "ask", "find", "run", "volume", "screenshot"):
@@ -1028,6 +1059,7 @@ class Hands:
             if self.asked > 3:
                 return False, "that were enough questions. Decide yourself what fits best, or stop with done"
             answer = self.wait_for("ask", text or "What should I do?", 240)
+            self.told += f" {answer}" if answer else ""
             return False, f"the user answered: {answer}" if answer else "the user did not answer, decide yourself or stop with done"
         if do == "find":
             return False, pc.find(text)
@@ -1170,6 +1202,12 @@ class Hands:
             it = pc.under(x, y)
             if it["closed"]:
                 raise ValueError("that place is off limits")
+            if button == "left" and pc.target:  # the X of a window or tab on the picture is closing too
+                x0, y0, a0, b0 = pc.box_of(pc.target)
+                if x > x0 + a0 - 48 and y0 <= y < y0 + 42:
+                    return True, self.close_this_window(pc, pc.target)
+                if re.search(r"\bclose\b.*\btabs?\b", it["name"] or "", re.I) or re.fullmatch(r"close", (it["name"] or "").strip(), re.I) and pc.in_browser() and y < y0 + 60:
+                    raise ValueError("never press that, it is not clear which one it closes. Use close_tab with the name of the tab")
             q = limits.question("click_at", it, {**win, **{k: it["win"][k] for k in ("title", "app")}}, said) or limits.question("click_at", {}, win, said)
         elif not it:
             raise ValueError(f"{do} needs a number")

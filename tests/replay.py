@@ -2,6 +2,9 @@ import os; exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'w
 def reset():
     Z.clear();Win('','librewolf',2,['YouTube','Home']);Win('','librewolf',0,['AI - Claude',LIVE]);Win('Discord','discord',2);a.hands.touched=[];a.hands.pc and setattr(a.hands.pc,'shut',[])
 say('open notepad');reset()
+import instant
+real_simple=instant.simple
+instant.simple=lambda s:bool(s)      # as if every request was a shortcut of the user: tests the quick steps themselves
 def where(t):return next((s for x,_,s in state() if x.startswith(t)),None)
 r=say('move the left window to main');ok('left window to main',where('Discord')=='main',(r,state()))
 r=say('undo');ok('undo it',where('Discord')=='left',(r,state()))
@@ -72,15 +75,41 @@ Z.clear();Win('','librewolf',0,list(FOUR));x=Win('This PC','explorer',0);x.r=(0,
 x=desk();r=say('close the file explorer window on my main screen');ok('file explorer on main',W(x.h) is None and tabs()==FOUR and not PROMPTS,(r,state()))
 x=desk();r=say('close file explorer');ok('close file explorer',W(x.h) is None and not PROMPTS,(r,state()))
 x=desk();r=say('close notepad on my main screen');ok('not there',W(x.h) is not None and 'closed nothing' in str(r),(r,state()))
-r=say('the file explorer window on my main screen');ok('only the name goes on with close',W(x.h) is None and tabs()==FOUR and not PROMPTS,(r,state(),LOG))
 x=desk();r=say('the file explorer window on my main screen',ai=['# x\ndone It is there.']);ok('but only right after that',W(x.h) is not None,(r,state()))
 fresh(*FOUR);front(next(q.h for q in Z if q.app=='steam'));r=say('click on librewolf');ok('click on librewolf',Z[0].app=='librewolf' and not PROMPTS,(r,state()))
 fresh('YouTube');r=say('open another claude tab');ok('another claude tab',len(tabs())==2 and not PROMPTS,(r,tabs()))
 fresh(*FOUR);x=Win('Ethernet Properties','dllhost',0);GUARD.add(x.h)
 r=say('press the ok button there please and tell me',ai=['# press OK\nkey f7']*5);ok('administrator window: says so at once',len(PROMPTS)==1 and 'administrator' in str(r),(r,len(PROMPTS)));GUARD.clear()
-for t in ('thanks','you did it','hello','who are you','nice job man'):
-    r=say(t);ok('chat: '+t,len(r)==1 and r[0][0]=='ai' and not PROMPTS,r);print('     ',r[0][1])
-fresh(*FOUR);say('close the banana tab','None of them');r=say('thanks');ok('thanks closes nothing',tabs()==FOUR,(r,tabs()))
+
+instant.simple=real_simple
+# ---- from here on like the user has it: only tiny things are quick ----
+for t in ('close control panel','close notepad','move discord to main','close it','open youtube and close discord','play the first video','go to youtube','maximize notepad','type hello there','close the tab','close all youtube tabs','open two tabs'):
+    steps=instant.read(t);ok('for the AI: '+t,not instant.simple(steps),steps)
+for t in ('open notepad','open youtube','volume 40','pause the video','scroll down','new tab','mute','next song','take a screenshot'):
+    ok('quick: '+t,instant.simple(instant.read(t)),instant.read(t))
+fresh(*FOUR);r=say('close the tab',ai=['# x\ndone No.']);ok('close the tab: the AI too',len(PROMPTS)==1 and tabs()==FOUR,(r,KEYS))
+a.cfg['instant']=False;r=say('scroll down',ai=['# x\nscroll_down\ndone Down.']);ok('switched off: scroll too',len(PROMPTS)>=1,(r,LOG))
+r=say('open notepad',ai=['# x\nopen Notepad\ndone There it is.']);ok('switched off: the AI does it',len(PROMPTS)==1 and where('Notepad') is not None,(r,PROMPTS));a.cfg['instant']=True
+def fresh2(app='notepad',title='*Hello from Notepad! - Notepad'):
+    fresh(*FOUR);return Win(title,app,0)
+x=fresh2();a.hands.touched=[dict(hwnd=x.h,title=x.t,app='notepad',tab='',at=time.time())];a.hands.closed_it=False
+r=say('close it in discard.',ai=['# close notepad\nclose\ndone Closed.']);ok('close it in discard',W(x.h) is None and r[-1][0]=='ai' and not any(k=='confirm' for k,_ in out),(r,LOG[-4:]))
+import instant as I
+ok('closed notepad is close notepad',I.heard_wrong('closed notepad.')=='close notepad.' and I.heard_wrong('opened notepad and typed something.')=='open notepad and type something.' and I.heard_wrong('closed captions on')=='closed captions on' and I.heard_wrong('is it closed')=='is it closed')
+x=fresh2();out.clear();AI[:]=['# close notepad\nclose\ndone Closed.'];LOG.clear();PROMPTS.clear();a.heard('browser closed notepad.',False);time.sleep(.6)
+ok('spoken: closed notepad',W(x.h) is None,(out,LOG))
+x=fresh2('explorer','Network Connections');r=say('close control panel','yes',ai=['# close it\nclose\ndone Gone.']);ok('close control panel: one question, then closed',W(x.h) is None and 'Should I close "Network Connections"' in str(out),(out,LOG))
+x=fresh2('explorer','Network Connections');r=say('close control panel','no',ai=['# close it\nclose','# x\nclose 2\nclose_tab GitHub','# x\ndone Okay, it stays.']);ok('a no is a no',W(x.h) is not None and tabs()==FOUR and str(out).count('Should I')==1,(out,LOG))
+x=fresh2();r=say('close notepad',ai=['# x\nclose_tab GitHub','# x\nclose 1\nclose','# x\ndone Done.']);ok('names the right one instead of asking',tabs()==FOUR and 'Should I' not in str(out),(out,LOG))
+x=fresh2();r=say('close ccontrol panel and open steam',ai=['# x\ndone Control Panel is not open. Steam is.']);ok('typo goes to the AI',len(PROMPTS)==1,(r,LOG))
+fresh(*FOUR,'New Tab');r=say('close the blank tab',ai=['# x\nclose_tab blank\ndone Gone.']);ok('blank tab by the AI',tabs()==FOUR and 'close_tab blank' in str(PROMPTS[0]),(r,tabs(),LOG))
+fresh(*FOUR);r=say('close the blank tab','no',ai=['# x\nclose_tab','# x\nclose_tab GitHub\nclose_tab YouTube','# x\ndone There is no blank tab.']);ok('no blank tab, no harm',tabs()==FOUR,(out,tabs(),LOG))
+fresh(*FOUR);r=say('move this tab to the left',ai=['# x\nmove_tab left\ndone Moved.']);ok('gets the hint',"move_tab left" in str(PROMPTS[0]),PROMPTS[0][-300:])
+fresh(*FOUR);x=Win('This PC','explorer',0);r=say('close the window on main',ai=['# x\nclose\ndone Closed.']);ok('window on main by the AI',len(Z)==2 and tabs()==FOUR,(out,state(),LOG))
+for t in ('thanks','you did it','hello','who are you','nice job man','ok thanks!','tell me a joke'):
+    fresh(*FOUR);r=say(t,ai=['# x\nclose_tab GitHub','done Anytime.']);ok('chat: '+t,tabs()==FOUR and KEYS==[],(r,LOG))
+import manner
+for t in ('close it','thanks now close it','good, open youtube','no','hi open steam','what is my ip'): ok('no chat: '+t,not manner.only_chat(t))
 import manner
 class D:
     def random(s):return .1

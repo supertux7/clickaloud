@@ -6,7 +6,7 @@
 
 - **It runs on your PC**, with Windows 10 or 11. No account, no monthly fee, no cloud AI.
 - **It uses your normal programs and any browser**, like Edge, Firefox or LibreWolf, with its own pointer, so your mouse mostly stays yours.
-- **Clear requests happen at once.** "Close the YouTube tab", "play the video" or "open Steam" do not wait for the AI.
+- **Small requests happen at once.** "Volume 40", "pause the video" or "open Steam" do not wait for the AI. Everything else is up to the AI, and you can switch the quick ones off.
 - **It knows your screens.** "Move Steam to the left monitor" or "open YouTube on the right monitor".
 - **It asks when it matters.** "What should I open for Minecraft?" Pick one, and it remembers that. You choose how much it asks.
 - **It checks its work.** Before it says a longer task is done, it looks if every part really happened, and tells you if not.

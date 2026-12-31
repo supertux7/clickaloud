@@ -1,5 +1,5 @@
-"""Obvious requests, done at once without asking the AI: "close the tab", "play the video", "scroll down a bit", "open Steam and YouTube".
-read(text) turns the words into steps, or gives None when it is not completely clear. Then the AI takes over."""
+"""Tiny requests, done at once without the AI: "volume 40", "pause the video", "scroll down a bit", "open Steam". Everything else belongs to the AI, see simple().
+read(text) turns the words into steps, or gives None when it is not completely clear. The user's own shortcuts may use all of them."""
 import re
 
 import limits
@@ -29,6 +29,18 @@ POLITE = re.compile(r"^(?:(?:please|now|then|and|so|ok|okay|hey|um|uh|well|just|
 TAIL = re.compile(r"(?: (?:please|now|for me|real quick|quickly|again please|thanks|thank you|right now|then|okay|ok))+$")
 # These are complete the moment they are said, so the ears do not have to wait for more.
 SURE = {"tab close", "tab new", "tab next", "tab last", "tab again", "tab all", "page back", "page forward", "page reload", "video", "media", "volume", "mute it", "move", "keys", "size", "scroll", "scroll on"}
+
+
+HEARD = {"opened": "open", "closed": "close", "typed": "type", "clicked": "click", "played": "play", "searched": "search", "started": "start", "launched": "launch", "moved": "move", "paused": "pause",
+         "muted": "mute", "unmuted": "unmute", "scrolled": "scroll", "pressed": "press", "maximized": "maximize", "minimized": "minimize", "turned": "turn"}
+
+
+def heard_wrong(text):
+    """The ears often write "opened notepad and typed something" for "open Notepad and type something"."""
+    m = re.match(r"\W*(\w+)\b(?! captions?)", text)
+    if not m or m[1].lower() not in HEARD:
+        return text
+    return re.sub(rf"(^\W*|\b(?:and|then) )({'|'.join(HEARD)})\b", lambda q: q[1] + HEARD[q[2].lower()], text, flags=re.I)
 
 
 def clean(text):
@@ -287,10 +299,40 @@ def fine(step):
     return True
 
 
+# One of these alone can only mean one thing. Closing, moving and everything with a name that has to be found is for the AI, because it can look.
+CERTAIN = {"tab new", "tab next", "tab last", "tab again", "page back", "page forward", "page reload", "scroll", "scroll on", "video", "media", "volume", "mute it", "keys", "screenshot", "open", "close window"}
+
+
+def simple(steps):
+    """Is this so small and clear that the AI is not needed?"""
+    return bool(steps) and len(steps) == 1 and steps[0][0] in CERTAIN and not (steps[0][0] == "video" and steps[0][1].isdigit())
+
+
+def hint(steps):
+    """What it understood, for the AI to use or not. Only where the AI often takes a detour."""
+    out = []
+    for what, value in steps[:4]:
+        x = value.split("\n")
+        if what == "move tab":
+            out.append(f"move_tab {x[1]} {x[0]}".strip())
+        elif what == "tab close":
+            out.append(f"close_tab {value}".strip())
+        elif what == "open on" and x[0]:
+            out.append(f"open {x[0]}, then move {x[1]}")
+        elif what == "scroll to":
+            out.append(f"scroll_to {value}")
+        elif what == "youtube":
+            from urllib.parse import quote_plus
+            out.append(f"open https://www.youtube.com/results?search_query={quote_plus(value)}")
+        elif what == "bring back":
+            out.append("open it again with its address or path from the list of what was closed lately")
+    return "; ".join(out)
+
+
 def sure(text):
     """Can this be done before the user is really done talking?"""
     steps = read(text)
-    return bool(steps) and len(steps) == 1 and steps[0][0] in SURE and not (steps[0][0] in ("scroll", "size", "volume") and re.search(r"\b(?:to|the)$", clean(text)))
+    return simple(steps) and steps[0][0] in SURE and not (steps[0][0] in ("scroll", "size", "volume") and re.search(r"\b(?:to|the)$", clean(text)))
 
 
 # ---- doing it ----

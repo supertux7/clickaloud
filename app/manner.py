@@ -1,4 +1,4 @@
-"""How it talks: a little character of its own, and never in the way of the facts. No AI is needed for the quick answers."""
+"""How it talks: a little character of its own, and never in the way of the facts."""
 import random, re
 
 VOICE = """
@@ -41,33 +41,21 @@ OTHER = [                                       # the same fact in other words. 
     (r"Next song\.", ["Next one."]),
     (r"Okay, everything stays open\.", ["Fine, nothing gets closed."]),
 ]
-CHAT = [
-    (r"(?:ok(?:ay)? )?(?:thanks|thank you|thx|ty|cheers)(?: (?:so much|very much|a lot|man|bro|dude|buddy|clickaloud|for that|for the help))*", ["Anytime.", "Sure thing.", "No problem.", "You got it."]),
-    (r"(?:(?:ok(?:ay)?|very|wow|that(?:'s| is| was)|yeah|yes) )*(?:nice|good|great|perfect|awesome|amazing|cool|excellent|well done|sweet)(?: (?:job|work|one|stuff|job man|bro))*|you did it|(?:that|it) worked|good bot",
-     ["I'll take it.", "Look at that, it worked.", "I have my moments.", "Glad that one went well."]),
-    (r"(?:hi|hey|hello|yo|sup|what's up|whats up|good (?:morning|afternoon|evening))(?: (?:there|clickaloud|buddy|man))*", ["Hey. What are we doing?", "Hey. What do you need?", "Hey. I'm awake."]),
-    (r"how are you(?: doing)?(?: today)?|how's it going|how is it going|you good", ["Running fine. No crashes so far.", "Good. Lots of memory, not many worries."]),
-    (r"(?:who|what) are you|what's your name|what is your name|introduce yourself", ["I'm Clickaloud, an AI that lives on this PC. I click things so you don't have to."]),
-    (r"good ?night", ["Night. I'll be right here. Not like I can leave."]),
-    (r"(?:i'm |im )?sorry(?: about that)?|my bad", ["All good."]),
-]
+CHAT = re.compile(r"(?:(?:ok(?:ay)?|very|wow|haha|lol|yeah|yes|oh|well|so|and|hey|no|that(?:'s| is| was)|you're|you are|clickaloud)[ ,!.]+)*(?:"
+                  r"(?:thanks|thank you|thx|ty|cheers)|nice|good (?:job|work|one|bot|morning|night|evening|afternoon)|great|perfect|awesome|amazing|cool|excellent|well done|sweet|funny|you did it|(?:that|it) worked|"
+                  r"hi|hello|yo|sup|what'?s up|how are you|how(?:'s| is) it going|who are you|what are you|what(?:'s| is) your name|(?:i'm |im )?sorry|my bad|tell me (?:a joke|something funny|about yourself)|bye|good ?bye)"
+                  r"(?:[ ,]+(?:so much|very much|a lot|man|bro|dude|buddy|there|clickaloud|for that|for the help|job|work|one|doing|today|about that|again|then))*[ .!?]*", re.I)
 SERIOUS = re.compile(r"nothing|not |n't|could|only|starting|delet|recycle|already|undo", re.I)
+
+
+def only_chat(text):
+    """Is this just talk, with nothing to do on the PC?"""
+    return bool(CHAT.fullmatch(text.strip()))
 
 
 class Manner:
     def __init__(self, dice=random):
         self.dice, self.used, self.quiet = dice, set(), 0
-
-    def chat(self, said):
-        """An answer to thanks, hello and the like, or None if it is a real request."""
-        for form, answers in CHAT:
-            if re.fullmatch(form, said):
-                fresh = [x for x in answers if x not in self.used] or answers
-                self.used -= set(answers) if fresh is answers else set()
-                pick = self.dice.choice(fresh)
-                self.used.add(pick)
-                return pick
-        return None
 
     def dress(self, text):
         """The answer to a quick command, now and then with a bit of character. At most one of three gets a remark, and bad news never does."""
