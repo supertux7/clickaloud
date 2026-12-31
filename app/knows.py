@@ -53,6 +53,8 @@ TIPS = [
      "Refresh rate: open ms-settings:display-advanced. Night light: open ms-settings:nightlight"),
     (r"bluetooth|controller|headphones|headset", "Bluetooth devices: open ms-settings:bluetooth"),
     (r"wi-?fi|internet|network|\bip\b|vpn", "Network: open ms-settings:network. IP address: run ipconfig"),
+    (r"ipv ?[46]|\badapter|ethernet|\blan\b|\bdns\b|network connection", "Settings of a network adapter like IPv4 or DNS: open network connections shows the adapters. right_click the adapter, Properties, then "
+     "double_click Internet Protocol Version 4. When the window Internet Protocol Version 4 Properties is there, it is open, so that is done."),
     (r"uninstall|installed (apps|programs)", "Installed programs: open ms-settings:appsfeatures"),
     (r"start ?up|autostart|starts? with windows", "Programs that start with Windows: open ms-settings:startupapps"),
     (r"windows update|update windows", "Windows Update: open ms-settings:windowsupdate"),

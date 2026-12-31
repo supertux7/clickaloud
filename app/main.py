@@ -8,12 +8,13 @@ import instant
 import knows
 import learned
 import limits
+import manner
 import questions
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0 beta 9"
+VERSION = "1.0.0 beta 10"
 DEFAULTS = {"context": 16384, "max_steps": 300,
-            "converse": False, "questions": 1, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
+            "converse": False, "manner": True, "questions": 1, "updates": True, "ways": 0, "wake": "browser", "taught": {}, "watch": True, "voice": 3, "speak": True, "careful": False, "show_picture": True, "mic": None, "mic_gain": 1.0,
             "browser": "", "browser_path": "",
             "models": "", "keys": {},
             "whole_pc": True, "closed": "", "every_picture": False,
@@ -108,6 +109,12 @@ FORMS = {"opens": "open", "closes": "close", "sets": "set", "plays": "play", "tu
          "pauses": "pause", "maximizes": "maximize", "minimizes": "minimize", "shows": "show", "takes": "take", "makes": "make"}
 
 
+def hands_do(text):
+    """Does this say what to do, or is it only a name?"""
+    return bool(re.search(r"\b(?:open|close|click|press|play|pause|type|write|go|start|launch|search|scroll|delete|make|create|move|set|turn|switch|save|copy|download|select|send|put|show|find|look|tell|undo|"
+                          r"maximi[sz]e|minimi[sz]e|mute|unmute|stop|remember|what|why|how|who|when|where|is|are|can|do|does|did|you)\b", text, re.I))
+
+
 def shortcuts():
     """The user's own commands: {"gaming mode": "open Steam, open Discord, volume 40"}."""
     out = {}
@@ -190,6 +197,7 @@ class App:
         self.agent.hurry = lambda: self.stop.is_set() and self.busy or not self.tasks.empty() or not self.running
         self.asked_before = ""                  # the request before this one, for "it's a separate item in the start menu"
         self.picks, self.asked = questions.Picks(HERE / "picks.json"), None       # which launcher, which music app
+        self.manner, self.missed = manner.Manner(), None      # how it talks, and when it last found nothing to close
         self.hands, self.last_used = None, ("web", 0.0)
         if cfg["whole_pc"] and (os.name == "nt" or cfg.get("make_pc")):
             self.give_hands()
@@ -355,12 +363,21 @@ class App:
             return
         if self.last_task and re.fullmatch(r"(?:(?:do|try) (?:it|that) )?(?:again|once more|one more time)|repeat (?:it|that)|(?:do|try) (?:it|that) again", said):
             command = self.last_task
+        command = self.goes_on(command)
         self.last_task, self.spoken = command, not typed
         if " ".join(plain(command)) in ("stop", "stop it", "stop that", "cancel"):     # also stops looking out for buttons
             self.stop.set()
             self.show("aside", "Okay, I leave everything alone until you ask for something.")
             return
         self.begin(command)
+
+    def goes_on(self, command):
+        """"Close the window on main" did not work, and now only "the file explorer window": that still means close it."""
+        old, self.missed = self.missed, None
+        if old and time.time() - old < 90 and not hands_do(command) and len(command.split()) < 12 and not re.search(r"\?|\b(?:no|not|never ?mind|don't|dont|nothing|forget)\b", command, re.I):
+            self.show("log", "goes on with: close")
+            return "close " + re.sub(r"^\W*(?:(?:i mean|i meant|it's|its|yeah|yes|well|just|only)\s+)+", "", command, flags=re.I)
+        return command
 
     def early(self, text):
         """The ears got something after a very short pause. True if it was a whole command that is on its way now."""
@@ -440,6 +457,11 @@ class App:
             return True
         if re.fullmatch(r"help|what can (?:you do|i say|i ask you)|what do you do|how does this work|show me what you can do|commands?", said):
             self.show("ai", instant.help_text(self.cfg["wake"]))
+            return True
+        answer = self.manner.chat(said) if self.cfg["manner"] else None
+        if answer:
+            self.show("ai", answer)
+            self.speak(answer)
             return True
         changed = questions.change(command, self.picks, self.menu())
         if changed:
@@ -638,7 +660,7 @@ class App:
         self.unread = False
         try:
             import hands
-            rules = hands.rules(not self.by_hand, self.cfg["questions"])
+            rules = hands.rules(not self.by_hand, self.cfg["questions"], self.cfg["manner"])
             brain.ask([{"role": "system", "content": rules}, {"role": "user", "content": "Ready?"}], None, most=1, patience=120, halt=self.agent.hurry, slot=1)
         except Exception as e:                  # only a head start, nothing depends on it
             self.show("log", f"reading ahead: {e!r}"[:200])
@@ -738,7 +760,9 @@ class App:
                 if self.stop.is_set():
                     return
                 if said:
-                    self.show("note", said)
+                    if said.startswith("I closed nothing") and len(instant.read(task) or ()) == 1:
+                        self.missed = time.time()
+                    self.show("note", self.manner.dress(said) if self.cfg["manner"] else said)
                     self.agent.before = (self.agent.before + [(task, said)])[-4:]
                     return
             if self.by_hand and task is not PRACTICE and quick(task):

@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 import knows
 from browser import Refused
 from engine import Problem
+import manner
 from talk import Talk, grammar, parse
 
 ACTS = {"click": "n", "type": "nt", "type_enter": "nt", "choose": "nt", "open": "t", "search": "t", "history": "t", "scroll_down": "", "scroll_up": "",
@@ -165,7 +166,7 @@ class Agent:
         self.inbox.clear()
         self.decided.clear()
         self.acts = {k: v for k, v in ACTS.items() if (k != "pc" or self.pc) and (k != "history" or self.browser.history is not None)}
-        rules = RULES.replace("{pc}", PC if self.pc else "").replace("{outside}", " outside of it, use pc for them" if self.pc else " out of reach")
+        rules = RULES.replace("{pc}", PC if self.pc else "").replace("{outside}", " outside of it, use pc for them" if self.pc else " out of reach") + (manner.VOICE if self.cfg.get("manner", True) else "")
         intro = self.intro(task)
         if not (self.talk and self.talk.rules == rules and self.talk.next(intro, self.last_result != "Stopped.")):
             self.talk = Talk(rules, intro, self.cfg.get("room", 10000))

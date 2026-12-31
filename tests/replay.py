@@ -63,4 +63,30 @@ fresh(*FOUR);r=say('close spotify','None of them');ok('close something that is n
 fresh(*FOUR);r=say('close the tab');ok('close the tab: one',len(tabs())==3,(r,tabs()))
 fresh(*FOUR);r=say('close 2 tabs please',ai=['# x\nclose_tab AI - Claude\nclose_tab GitHub\nclose_tab YouTube','# x\nclose_tab Boneworks','# x\ndone Closed two.']);ok('two are two',len(tabs())==2,(r,tabs()))
 fresh(*FOUR);r=say('open github and look something up there',ai=['# x\nopen hacker.com','# x\nclose_tab Hacker\nclose_tab GitHub','# x\ndone Done.']);ok('its own tab may go, others not',tabs()==FOUR,(r,tabs(),LOG))
+# ---- the log of December 30 ----
+def desk():
+    fresh(*FOUR);x=Win('This PC','explorer',0);x.r=(300,300,900,700);return x
+x=desk();r=say('close the window on main','This PC');ok('close the window on main: asks which',r[0][0]=='question' and W(x.h) is None and tabs()==FOUR and not PROMPTS,(r,state()))
+Z.clear();Win('Steam','steam',1);x=Win('This PC','explorer',0);r=say('close the window on main');ok('only one there: closes it',W(x.h) is None and len(Z)==1 and not PROMPTS and r[0][0]=='note',(r,state()))
+Z.clear();Win('','librewolf',0,list(FOUR));x=Win('This PC','explorer',0);x.r=(0,0,2560,1440);r=say('close the window on main');ok('the one that covers the others',W(x.h) is None and tabs()==FOUR and not PROMPTS,(r,state()))
+x=desk();r=say('close the file explorer window on my main screen');ok('file explorer on main',W(x.h) is None and tabs()==FOUR and not PROMPTS,(r,state()))
+x=desk();r=say('close file explorer');ok('close file explorer',W(x.h) is None and not PROMPTS,(r,state()))
+x=desk();r=say('close notepad on my main screen');ok('not there',W(x.h) is not None and 'closed nothing' in str(r),(r,state()))
+r=say('the file explorer window on my main screen');ok('only the name goes on with close',W(x.h) is None and tabs()==FOUR and not PROMPTS,(r,state(),LOG))
+x=desk();r=say('the file explorer window on my main screen',ai=['# x\ndone It is there.']);ok('but only right after that',W(x.h) is not None,(r,state()))
+fresh(*FOUR);front(next(q.h for q in Z if q.app=='steam'));r=say('click on librewolf');ok('click on librewolf',Z[0].app=='librewolf' and not PROMPTS,(r,state()))
+fresh('YouTube');r=say('open another claude tab');ok('another claude tab',len(tabs())==2 and not PROMPTS,(r,tabs()))
+fresh(*FOUR);x=Win('Ethernet Properties','dllhost',0);GUARD.add(x.h)
+r=say('press the ok button there please and tell me',ai=['# press OK\nkey f7']*5);ok('administrator window: says so at once',len(PROMPTS)==1 and 'administrator' in str(r),(r,len(PROMPTS)));GUARD.clear()
+for t in ('thanks','you did it','hello','who are you','nice job man'):
+    r=say(t);ok('chat: '+t,len(r)==1 and r[0][0]=='ai' and not PROMPTS,r);print('     ',r[0][1])
+fresh(*FOUR);say('close the banana tab','None of them');r=say('thanks');ok('thanks closes nothing',tabs()==FOUR,(r,tabs()))
+import manner
+class D:
+    def random(s):return .1
+    def choice(s,x):return x[0]
+q=manner.Manner(D());print('     ',[q.dress(t) for t in ['YouTube is open.','Closed the tab "a. b is open.".','Minecraft is open.','YouTube is open.','I closed nothing, because I don\'t see "x".','Volume 40.','Steam is open.']])
+seen=set()
+q=manner.Manner();out2=[q.dress('YouTube is open.') for _ in range(400)];ok('a remark only once, always names it',sum('See you' in o for o in out2)==1 and all('YouTube' in o for o in out2),set(out2))
+ok('bad news stays plain',all(q.dress(b)==b for b in ['I could not close it: x','Okay, nothing changed.','Steam is starting, but I could not move it yet.'] for _ in range(50)))
 print('BAD',bad);import os;os._exit(0)

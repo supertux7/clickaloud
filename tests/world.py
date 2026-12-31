@@ -21,7 +21,7 @@ class U:
         if m==0x10 and x:Z.remove(x)
     def IsWindowEnabled(s,h):return True
 w.user32=U();w.screens=lambda:SCR;w.all_windows=lambda:[x.h for x in Z];w.rect_of=lambda h:W(h).r if W(h) else (0,0,0,0);w.text_of=lambda h:W(h).title if W(h) else '';w.app_of=lambda h:W(h).app if W(h) else ''
-w.class_of=lambda h:'X';w.path_of=lambda h:(W(h).app if W(h) else 'x')+'.exe';w.pid_of=lambda h:h;w.cloaked=lambda h:False;w.borrow=lambda h=None,*a,**k:(h and W(h) and front(h),contextlib.nullcontext())[1];w.dead=set();w.unseen=lambda o:None;w.MEDIA=set();w.in_view=lambda h:True;w.root=lambda h:h;w.window_at=lambda x,y:Z[0].h
+w.class_of=lambda h:'CabinetWClass' if W(h) and W(h).app=='explorer' else 'X';w.path_of=lambda h:(W(h).app if W(h) else 'x')+'.exe';w.pid_of=lambda h:h;w.cloaked=lambda h:False;w.borrow=lambda h=None,*a,**k:(h and W(h) and front(h),contextlib.nullcontext())[1];w.dead=set();w.unseen=lambda o:None;w.MEDIA=set();w.in_view=lambda h:True;w.root=lambda h:h;w.window_at=lambda x,y:Z[0].h;GUARD=set();w.guarded=lambda h:h in GUARD
 def front(h):
     x=W(h);Z.remove(x);Z.insert(0,x);return True
 w.front=front;w.key_codes=lambda c:[c,c]

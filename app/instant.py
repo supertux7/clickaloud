@@ -69,11 +69,20 @@ def one(t):
     if m(r"(?:reopen|re-open|restore|bring back|open|undo closing|undo close)(?: up)? (?:the |that |my )?(?:last |closed |last closed |recently closed )?tab(?: (?:again|back|(?:i|you) (?:just )?closed))+|"
          r"(?:reopen|re-open|restore|bring back) (?:the |that |my )?(?:last |closed |last closed )?tab|bring (?:the|that) tab back"):
         return "tab again", ""
+    if (r := m(r"open(?: up)? (?:a |an |another )(?:new )?([\w ]{3,30}?) (?:tab|page)")) and r[1] in SITES:
+        return "open", r[1]
     if r := m(rf"{GO} {THE}(.{{2,40}}?) tab"):
         return "tab go", r[1]
     # ---- which window or screen ----
     if r := m(rf"(?:close|minimi[sz]e|hide|send|put) {THE}([\w .+#-]{{2,30}}?)(?: window)?(?:(?:,? but| and)?(?: still)? (?:keep|leave) (?:it )?(?:open |running |alive |on )*(?:in|on) (?:the |my )?(?:system )?tray| (?:in)?to (?:the |my )?(?:system )?tray)"):
         return "close", r[1]
+    if r := m(rf"(?:close|exit|quit)(?: out of| down)? {THE}(?:(.{{2,30}}?) )?(?:windows?|program|app|one|thing)? ?(?:that(?:'s| is) |which is )?(?:on|from|in) (?:the |my )?({screens.SCREEN}|{screens.SIDE})"):
+        name = re.sub(r"^(?:current|open|front|top|whole|entire)$|(?:^| )(?:windows?|program|app|one|thing)$|^(?:it|this|that)$", "", r[1] or "").strip()
+        return ("close on", f"{name}\n{r[2]}") if not re.search(r"\b(?:all|every|everything|both|tabs?|and|then|but|not)\b", t) else None
+    if r := m(r"(?:close|exit|quit) (?:the |my )?((?:far )?(?:left|right|main)) (?:window|one)"):
+        return "close on", f"\n{r[1]}"
+    if r := m(rf"(?:click|press|tap)(?: on)? {THE}({BROWSER})(?: window| browser)?"):
+        return "go window", r[1]
     put, to = r"(?:move|put|drag|send|throw|bring|shift|pull)(?: (?:just|only))?", rf"(?: over| back)? (?:to|on|onto|in) (?:the |my )?({screens.SCREEN}|{screens.SIDE})"
     if r := m(rf"{put} (?:the |this |that |my )?(.{{0,40}}? )?tab(?: only)?{to}"):
         name = (r[1] or "").strip()
@@ -272,6 +281,7 @@ def fine(step):
     if what == "tab close" and re.fullmatch(r"blank|empty|new|unused", value):
         return True
     if what in ("open", "go", "close", "tab go", "tab close"):
+        value = value.replace("file explorer", "explorer")
         return not re.search(r"\b(?:it|this|that|them|one|ones|something|file|folder|newest|latest|last|first|second|other|every|all|start menu|terminal|cmd|powershell|command|named|called|"
                              r"which|where|who|if|when|video|link|page with|results?|settings? for|my own|new|bookmarks?|two|three|four|five|\d+ (?:new|tabs?))\b|\bfrom\b|\bto\b|\bfor\b", value)
     return True
@@ -284,6 +294,11 @@ def sure(text):
 
 
 # ---- doing it ----
+def window_name(x):
+    """A window with a name people know: "This PC" alone says little."""
+    return (x["title"] + (" (File Explorer)" if x["app"] == "explorer" and "explorer" not in x["title"].lower() else "")).replace("|", "/")[:80]
+
+
 def proper(name):
     """youtube -> YouTube"""
     return {x.lower(): x for x in ("YouTube", "GitHub", "ChatGPT", "TikTok", "DuckDuckGo", "eBay", "PayPal", "LinkedIn", "Stack Overflow", "YouTube Music", "Hugging Face", "Google Maps", "Google Drive",
@@ -485,6 +500,26 @@ def do(hands, pc, what, value, ready):
         pc.open(ready[0], h)
         hands.opened(ready[0], pc)
         return f"{proper(ready[2])} is open in that window"
+    if what == "close on":
+        name, where = value.split("\n")
+        found = pc.seen_on(where, name)
+        if not found:
+            return f"I closed nothing, because I don't see {'any window' if not name else name} on that screen"
+        if len(found) > 1:
+            names = {window_name(x): x for x in found}
+            hit = hands.pick("Which one should I close?", list(names))
+            if not hit:
+                return "okay, everything stays open"
+            found = [names[hit]]
+        return pc.close_window(found[0]["hwnd"])
+    if what == "go window":
+        found = pc.open_window(value)
+        if not found:
+            return None
+        import winapi
+        pc.target = found[0]["hwnd"]
+        winapi.front(pc.target)
+        return f"here is {proper(value)}"
     if what == "volume":
         if value[0] in "+-":
             import sound
@@ -530,8 +565,8 @@ def do(hands, pc, what, value, ready):
     if what == "close":
         found = pc.open_window(value)
         if len(found) > 1:
-            hit = hands.pick("Which window should I close?", [x["title"] for x in found])
-            found = [x for x in found if x["title"] == hit][:1]
+            hit = hands.pick("Which window should I close?", [window_name(x) for x in found])
+            found = [x for x in found if window_name(x) == hit][:1]
             if not found:
                 return "okay, everything stays open"
         if found:

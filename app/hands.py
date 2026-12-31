@@ -6,6 +6,7 @@ import instant
 import knows
 import learned
 import limits
+import manner
 import screens
 from talk import Talk, grammar, parse
 
@@ -73,13 +74,13 @@ done X: finished. X is the answer for the user, one or two short spoken sentence
 Be fast. When one answer is enough, write done as its last line right away:
 # close the tab
 close_tab
-done The tab is closed.
+done That tab is gone.
 Do the same with more things. If they want three tabs or two programs, write one line for each, all in one answer:
 # open two sites and discord
 open wikipedia.org
 open github.com
 open discord
-done Both sites and Discord are open.
+done Both sites are up, and so is Discord.
 Stop as soon as the request is fulfilled. Do nothing extra: do not save, close, send or tidy up anything the user did not ask for. Use the shortest way: open or run often does in one step what clicking needs ten for. Write several actions at once when you
 already see everything they need. Write a single one when you must see what happens first.
 
@@ -148,14 +149,18 @@ PRESS = re.compile(r"^\W*(?:(?:please|now|then|and|just|can you|could you)\s+)*(
 DOWNLOAD = re.compile(r"\bdownload(?!s\b|ed\b|ing\b| (?:folder|page|speed|list|manager))\b", re.I)
 
 
-def rules(web, much=1):
+def rules(web, much=1, character=True):
     """The instructions for the AI. much: how much it asks, from 0 to 2."""
-    return RULES.replace("{web}", WEB if web else "").replace("{ask}", ASKING[max(0, min(2, int(much)))])
+    return RULES.replace("{web}", WEB if web else "").replace("{ask}", ASKING[max(0, min(2, int(much)))]) + (manner.VOICE if character else "")
 
 
 def dig(raw):
     raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.S)
     return json.JSONDecoder(strict=False).raw_decode(raw[raw.index("{"):])[0]
+
+
+def pc_guarded(pc):
+    return bool(getattr(pc, "guarded", lambda: False)())
 
 
 class Stop(Exception):
@@ -615,7 +620,7 @@ class Hands:
             pc.undos = []
         known, self.ways = self.learned.intro(task)
         self.job_text, self.said_no = task, set()
-        self.no_run, self.last_what, self.refused = 0, "", 0
+        self.no_run, self.last_what, self.refused, self.locked = 0, "", 0, ""
         self.acts = {k: v for k, v in ACTS.items() if (k != "web" or self.web) and (k != "wait" or PAUSE.search(task))}
         old = "".join(f"- \"{t[:120]}\" -> {r[:200]}\n" for t, r in self.before)
         about = self.about().strip()[:1500]
@@ -623,7 +628,7 @@ class Hands:
         intro = ("Done since then, without you:\n" + "\n".join(f"- {x}" for x in meanwhile) + "\n" if meanwhile else "") + knows.tips(task) + known + \
             f"\nThe user's task{' (spoken)' if self.spoken else ''}: {task}" + (f"\n{half}" if half else "")
         intro += "".join(f"\n{x}" for x in self.hints) + self.lately(pc)
-        said, self.hints, self.asked = rules(self.web, self.cfg.get("questions", 1)), [], 0
+        said, self.hints, self.asked = rules(self.web, self.cfg.get("questions", 1), self.cfg.get("manner", True)), [], 0
         if not (self.talk and self.talk.rules == said and self.talk.next(intro, self.last_result)):
             self.talk = Talk(said, (f"Earlier tasks, already finished:\n{old}\n" if old else "") + (f"About the user:\n{about}\n" if about else "") + intro,
                              self.cfg.get("room", 9500))
@@ -660,6 +665,9 @@ class Hands:
             result = self.step(task)
             if result is not None:
                 return result
+            if self.locked:
+                self.learned.failed(self.ways)
+                return self.locked
             if self.refused >= 4:               # it only repeats itself
                 self.learned.failed(self.ways)
                 self.bad += 1
@@ -872,6 +880,9 @@ class Hands:
                     self.note("nobody filled it in. Stop with done and tell the user to do that part")
             return False
         nothing = result.startswith("nothing")
+        if nothing and do in ("click", "double_click", "right_click", "click_at", "key", "type", "type_enter", "scroll_down", "scroll_up") and pc_guarded(self.pc):
+            title = self.pc.info(self.pc.target)["title"][:60]      # trying on would never help
+            self.locked = f"\"{title}\" is open, but it runs as administrator, and Windows lets no other program click in there. That last bit is yours: {self.now[:1].lower() + self.now[1:]}."
         if do == "click_at" and self.spots:
             self.spots[-1][3] = nothing
         elif not nothing and do not in ("look", "screen", "wait", "ask", "find", "run", "volume", "screenshot"):
@@ -1153,7 +1164,7 @@ class Hands:
             if do == "type_enter":
                 pc.page_opens(old) if bar else pc.settle(0.1)
             return True, how
-        button, count = ("right" if do == "right_click" else "left"), (2 if do == "double_click" else 1)
+        button, count = ("right" if do == "right_click" else "left"), (2 if do == "double_click" or do == "click_at" and re.search(r"\bdouble", f"{text} {self.now}", re.I) else 1)
         if do == "click_at":
             x, y, said = pc.point(text)
             it = pc.under(x, y)

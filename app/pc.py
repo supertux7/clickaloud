@@ -83,6 +83,12 @@ def later(f, seconds):
     return True, r
 
 
+# windows of Windows itself: what people call them, and the file that opens them. Only ones that change nothing by being opened.
+PANELS = {"network connections": "ncpa.cpl", "network adapters": "ncpa.cpl", "network adapter": "ncpa.cpl", "adapter": "ncpa.cpl", "adapters": "ncpa.cpl", "ncpa.cpl": "ncpa.cpl",
+          "programs and features": "appwiz.cpl", "appwiz.cpl": "appwiz.cpl", "power options": "powercfg.cpl", "powercfg.cpl": "powercfg.cpl", "system properties": "sysdm.cpl", "sysdm.cpl": "sysdm.cpl",
+          "sound devices": "mmsys.cpl", "mmsys.cpl": "mmsys.cpl", "firewall": "firewall.cpl", "windows firewall": "firewall.cpl", "firewall.cpl": "firewall.cpl"}
+
+
 class PC:
     def __init__(self, cfg, cursor, log=print):
         self.cfg, self.cursor, self.log = cfg, cursor, log
@@ -1377,6 +1383,26 @@ class PC:
         self.cursor.glide(x + a / 2, y + min(40, b / 2))
         return f"moved it to the {name} screen"
 
+    def guarded(self):
+        """Is this the window of an administrator program, where Windows ignores us?"""
+        return bool(self.target) and w.guarded(self.target)
+
+    def seen_on(self, where, name=""):
+        """The windows somebody can see on this screen, the front one first. What is all behind another one does not count. name: only those of this program."""
+        all_ = w.screens()
+        i = screens.pick(where, all_, self.screen_now()) if len(all_) > 1 else 0
+        out, over = [], []
+        for x in self.windows() if i is not None else []:
+            if w.user32.IsIconic(x["hwnd"]) or screens.of(w.rect_of(x["hwnd"]), all_) != i:
+                continue
+            a, b, c, d = w.rect_of(x["hwnd"])
+            hidden = any(p <= a + 12 and q <= b + 12 and p + r >= a + c - 12 and q + s >= b + d - 12 for p, q, r, s in over)
+            over.append((a, b, c, d))
+            if not x["closed"] and (name or not hidden):
+                out.append(x)
+        mine = {x["hwnd"] for x in self.open_window(name)} if name else ()
+        return [x for x in out if x["hwnd"] in mine] if name else out
+
     def on_screen(self, where, apps=()):
         """The window that is on top on this screen, best one of these programs."""
         all_ = w.screens()
@@ -1402,7 +1428,12 @@ class PC:
         """The open windows that the user means with this name, the front one first."""
         want = re.findall(r"[a-z0-9]+", name.lower())
         joined, out = "".join(want), []
+        same = {"fileexplorer": "explorer", "files": "explorer", "vscode": "code", "visualstudiocode": "code", "edge": "msedge", "microsoftedge": "msedge", "googlechrome": "chrome",
+                "word": "winword", "powerpoint": "powerpnt", "terminal": "windowsterminal", "obs": "obs64", "obsstudio": "obs64"}.get(joined)
         for x in self.windows():
+            if same and x["app"] == same and not x["closed"] and (same != "explorer" or w.class_of(x["hwnd"]) == "CabinetWClass" and not re.search(r"control panel|network connections", x["title"], re.I)):
+                out.append(x)
+                continue
             app, title = re.sub(r"[^a-z0-9]", "", x["app"].replace("webhelper", "")), x["title"].lower()
             last = re.split(r"\s[-\u2014]\s", title)[-1]
             if want and not x["closed"] and (joined == app or joined == re.sub(r"[^a-z0-9]", "", last) or len(joined) > 3 and all(re.search(rf"\b{re.escape(q)}\b", last) for q in want)):
@@ -1502,6 +1533,9 @@ class PC:
             raise Refused("that place is off limits")
         if re.match(r"ms-settings:[\w-]*$", t, re.I):
             return "uri", t, ""
+        panel = PANELS.get(re.sub(r"[^a-z]+", " ", re.sub(r"\b(?:the|my|window|settings|control|properties)\b", " ", t.lower())).strip()) or PANELS.get(t.lower())
+        if panel:                               # old windows of Windows itself that no start menu lists
+            return "panel", str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / panel), ""
         t = re.sub(r"^([\w -]+)\.exe$", r"\1", t, flags=re.I)                  # notepad.exe is notepad
         if re.match(r"(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(/\S*)?$", t, re.I):     # something on this PC or in the home network
             t = "http://" + t

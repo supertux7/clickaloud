@@ -6,6 +6,7 @@ import numpy as np
 
 user32, gdi32 = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("gdi32", use_last_error=True)
 kernel32, dwmapi = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("dwmapi")
+advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, t.HWND, t.UINT, t.WPARAM, t.LPARAM)
 ENUMPROC = ctypes.WINFUNCTYPE(t.BOOL, t.HWND, t.LPARAM)
@@ -99,6 +100,11 @@ declare(kernel32, "GlobalUnlock", t.BOOL, t.HANDLE)
 declare(kernel32, "GlobalSize", ctypes.c_size_t, t.HANDLE)
 declare(kernel32, "OpenProcess", t.HANDLE, t.DWORD, t.BOOL, t.DWORD)
 declare(kernel32, "CloseHandle", t.BOOL, t.HANDLE)
+declare(kernel32, "GetCurrentProcess", t.HANDLE)
+declare(advapi32, "OpenProcessToken", t.BOOL, t.HANDLE, t.DWORD, P(t.HANDLE))
+declare(advapi32, "GetTokenInformation", t.BOOL, t.HANDLE, ctypes.c_int, t.LPVOID, t.DWORD, P(t.DWORD))
+declare(advapi32, "GetSidSubAuthorityCount", P(ctypes.c_ubyte), t.LPVOID)
+declare(advapi32, "GetSidSubAuthority", P(t.DWORD), t.LPVOID, t.DWORD)
 declare(kernel32, "QueryFullProcessImageNameW", t.BOOL, t.HANDLE, t.DWORD, t.LPWSTR, P(t.DWORD))
 declare(dwmapi, "DwmGetWindowAttribute", ctypes.c_long, t.HWND, t.DWORD, t.LPVOID, t.DWORD)
 
@@ -263,6 +269,36 @@ def app_of(hwnd):
             names.clear()
         names[pid] = b.value.rsplit("\\", 1)[-1].rsplit(".", 1)[0].lower()
     return names[pid]
+
+
+def rights(process):
+    """How much a program may do: 8192 is normal, 12288 is administrator. 0 if Windows does not say, -1 if it does not even let us ask."""
+    token, need, buf = t.HANDLE(), t.DWORD(), ctypes.create_string_buffer(64)
+    if not advapi32.OpenProcessToken(process, 8, ctypes.byref(token)):
+        return -1 if ctypes.get_last_error() == 5 else 0
+    try:
+        if not advapi32.GetTokenInformation(token, 25, buf, 64, ctypes.byref(need)):
+            return 0
+        sid = ctypes.cast(buf, P(ctypes.c_void_p))[0]
+        last = advapi32.GetSidSubAuthorityCount(sid)[0] - 1
+        return advapi32.GetSidSubAuthority(sid, last)[0]
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def guarded(hwnd):
+    """Does this window belong to a program with administrator rights, while we have none? Then Windows throws away every click and key of ours."""
+    try:
+        h = kernel32.OpenProcess(0x1000, False, pid_of(hwnd))
+        if not h:
+            return False
+        try:
+            theirs, ours = rights(h), rights(kernel32.GetCurrentProcess())
+        finally:
+            kernel32.CloseHandle(h)
+        return ours > 0 and (theirs == -1 or theirs > ours)
+    except Exception:
+        return False
 
 
 def path_of(hwnd):
